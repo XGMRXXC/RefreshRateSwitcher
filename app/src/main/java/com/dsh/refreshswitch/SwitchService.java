@@ -35,6 +35,8 @@ import java.util.List;
 public class SwitchService extends Service {
 
     public static final String CHANNEL_ID = "refresh_switch";
+    /** 通知被用户手动关闭时由系统发出的广播动作。 */
+    public static final String ACTION_NOTIF_DISMISSED = "com.dsh.refreshswitch.NOTIF_DISMISSED";
     public static final int NOTIF_ID = 0x5252;
 
     public static final String ACTION_QUICK = "com.dsh.refreshswitch.QUICK";
@@ -42,6 +44,8 @@ public class SwitchService extends Service {
     public static final String ACTION_TOGGLE_LOCK = "com.dsh.refreshswitch.TOGGLE_LOCK";
     public static final String ACTION_RESTART = "com.dsh.refreshswitch.RESTART";
     public static final String ACTION_STOP = "com.dsh.refreshswitch.STOP";
+    /** 立即重发一次常驻通知（设置页「自动重发」开关打开时调用）。 */
+    public static final String ACTION_RESEND_NOTIF = "com.dsh.refreshswitch.RESEND_NOTIF";
     public static final String EXTRA_MODE_ID = "mode_id";
 
     private static final String PREFS = "cfg";
@@ -53,6 +57,8 @@ public class SwitchService extends Service {
     private static final String KEY_HIDE_RECENTS = "hide_recents";
     private static final String KEY_NOTIFY = "notify_enabled";
     private static final String KEY_UI_STYLE = "ui_style";
+    private static final String KEY_BLUR = "blur_enabled";
+    private static final String KEY_RESEND = "notify_resend";
     private static final String KEY_BOTTOM_BAR = "bottom_bar_style";
     private static final String KEY_TOAST = "toast_enabled";
     private static final String KEY_DISPLAY = "target_display";
@@ -83,6 +89,16 @@ public class SwitchService extends Service {
         prefs(ctx).edit().putInt(KEY_UI_STYLE, style).apply();
     }
 
+    /** 顶栏/底栏毛玻璃开关。 */
+    public static boolean isBlur(Context ctx) { return prefs(ctx).getBoolean(KEY_BLUR, false); }
+
+    /** 通知被手动关闭后是否自动重发。 */
+    public static boolean isResendEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_RESEND, false); }
+
+    public static void setResendEnabled(Context ctx, boolean on) { prefs(ctx).edit().putBoolean(KEY_RESEND, on).apply(); }
+
+    public static void setBlur(Context ctx, boolean on) { prefs(ctx).edit().putBoolean(KEY_BLUR, on).apply(); }
+
     /** 底栏样式：0 = 标准（贴底），1 = 悬浮胶囊，2 = 液态玻璃（半透明磨砂）。 */
     public static int getBottomBarStyle(Context ctx) { return prefs(ctx).getInt(KEY_BOTTOM_BAR, 0); }
 
@@ -109,6 +125,16 @@ public class SwitchService extends Service {
                 } catch (Throwable ignored) {}
             }
         }
+    }
+
+    /** 立即重发一次常驻通知（供设置页「通知被关闭后自动重发」开关打开时调用）。 */
+    public static void resendNotification(Context ctx) {
+        if (!isNotifyEnabled(ctx)) return;   // 常驻通知关着就没有可重发的
+        Intent i = new Intent(ctx, SwitchService.class).setAction(ACTION_RESEND_NOTIF);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
+            else ctx.startService(i);
+        } catch (Throwable ignored) { }
     }
 
     public static void start(Context ctx) {
@@ -281,7 +307,6 @@ public class SwitchService extends Service {
 
         // 尝试用 root 自我授予悬浮窗权限，让通知点击可直接弹悬浮窗
         if (!OverlayPanel.canShow(this) && ModeUtil.hasRoot()) {
-            // 悬浮窗权限改为用户在系统设置中手动授予
         }
         // 首次运行：把当前刷新率作为锁定目标，实现"一直设定"
         if (isLockEnabled(this) && lockedFps(this) <= 0) {
@@ -306,6 +331,15 @@ public class SwitchService extends Service {
             Daemon.start(this);
             stopSelf();
             return START_NOT_STICKY;
+        }
+
+        if (ACTION_RESEND_NOTIF.equals(action)) {
+            // 立即重发一次常驻通知（开关打开时让用户马上看到效果）
+            try {
+                NotificationManager nmResend = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nmResend != null) nmResend.notify(NOTIF_ID, buildNotification());
+            } catch (Throwable ignored) { }
+            return START_STICKY;
         }
 
         if (ACTION_STOP.equals(action)) {
@@ -355,7 +389,6 @@ public class SwitchService extends Service {
         if (ModeUtil.hasRoot()) ModeUtil.suOut("cmd statusbar collapse");
         if (OverlayPanel.show(this)) return;
         if (ModeUtil.hasRoot()) {
-            // 悬浮窗权限改为用户在系统设置中手动授予
             if (OverlayPanel.show(this)) return;
         }
         // 悬浮窗不可用（未授权）时只提示；不再回退到独立 Activity 面板，避免出现第二套面板
@@ -550,7 +583,11 @@ public class SwitchService extends Service {
          .setOngoing(true)
          .setOnlyAlertOnce(true)
          .setShowWhen(false)
-         .setContentIntent(svcIntent(ACTION_SHOW_PANEL, -1, 1));
+         .setContentIntent(svcIntent(ACTION_SHOW_PANEL, -1, 1))
+         // 被手动划掉时通知本应用（配合「自动重发」开关）
+         .setDeleteIntent(android.app.PendingIntent.getBroadcast(this, 9001,
+                 new android.content.Intent(this, NotificationDismissReceiver.class).setAction(ACTION_NOTIF_DISMISSED),
+                 android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
 
         if (Build.VERSION.SDK_INT >= 21) b.setVisibility(Notification.VISIBILITY_PUBLIC);
 

@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -99,11 +100,18 @@ fun PanelContent(
     val locked = st.lockEnabled && st.lockedFps > 0
 
     val panelShape = RoundedCornerShape(t.cardRadius)
+    // 「高级材质」：模糊开启时面板底色半透明，配合窗口级 FLAG_BLUR_BEHIND 透出实时模糊的下层内容
+    val blurOn = st.blurEnabled
     Card(
         modifier
             .shadow(16.dp, panelShape)                                    // 投影：与背后内容区分
             .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.35f), panelShape),
         cornerRadius = t.cardRadius,
+        colors = if (blurOn) {
+            CardDefaults.defaultColors(color = MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
+        } else {
+            CardDefaults.defaultColors()
+        },
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             // ---- 标题行：小标题 + 进入应用 ----

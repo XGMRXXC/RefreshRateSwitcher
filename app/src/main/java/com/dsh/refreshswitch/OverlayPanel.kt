@@ -51,6 +51,8 @@ object OverlayPanel {
     @Volatile private var wm: WindowManager? = null
     @Volatile private var hostView: View? = null
     @Volatile private var owner: OverlayOwner? = null
+    /** 由 Compose 拖动调用：把面板偏移同步成窗口位置（窗口只有面板大小 → 模糊只盖面板区域） */
+    @Volatile private var moveTo: ((Int, Int) -> Unit)? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** 退出动画进行中：Compose 侧据此播放淡出。 */
@@ -61,6 +63,9 @@ object OverlayPanel {
 
     @JvmStatic
     fun isShowing(): Boolean = hostView != null
+
+    /** Compose 拖动时调用：同步窗口位置 */
+    internal fun syncMove(x: Int, y: Int) { moveTo?.invoke(x, y) }
 
     @JvmStatic
     fun show(ctx: Context): Boolean {
@@ -89,7 +94,7 @@ object OverlayPanel {
                     }
                     androidx.compose.foundation.layout.Box(
                         androidx.compose.ui.Modifier
-                            .offset { dragOffsetState.value }
+                            // 窗口位置负责偏移（窗口只有面板大小），Compose 内不再 offset
                             .pointerInput(Unit) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
@@ -101,6 +106,8 @@ object OverlayPanel {
                                             dragOffsetState.value.x + delta.x.toInt(),
                                             dragOffsetState.value.y + delta.y.toInt(),
                                         )
+                                        // 实时把面板偏移同步成窗口位置 → 模糊范围跟着面板走
+                                        OverlayPanel.syncMove(dragOffsetState.value.x, dragOffsetState.value.y)
                                     },
                                     onDragEnd = {
                                         SwitchService.setPanelOffsetPx(ctx, landscape, dragOffsetState.value.x, dragOffsetState.value.y)
@@ -142,9 +149,10 @@ object OverlayPanel {
                     }
                 }
             }
+            // 窗口只占面板大小：这样 FLAG_BLUR_BEHIND 只模糊面板背后的区域（不是全屏）
             val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 else WindowManager.LayoutParams.TYPE_PHONE,
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -152,9 +160,32 @@ object OverlayPanel {
                 PixelFormat.TRANSLUCENT,
             )
             lp.gravity = Gravity.TOP or Gravity.START
+            // 「高级材质」：模糊开关打开时，让系统实时模糊窗口后方的屏幕内容（Android 12+ 官方 API）
+            // FLAG_BLUR_BEHIND + setBlurBehindRadius：由系统采样窗口背后的内容并高斯模糊，能透出下层应用
+            if (Build.VERSION.SDK_INT >= 31 && SwitchService.isBlur(ctx)) {
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                val density = ctx.resources.displayMetrics.density
+                lp.setBlurBehindRadius((48 * density).toInt())
+            }
             if (Build.VERSION.SDK_INT >= 28) {
                 lp.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            // 初始位置 = 上次记忆的偏移；拖动时由 moveTo 实时更新窗口位置
+            run {
+                val landscape0 = ctx.resources.configuration.orientation ==
+                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                val p0 = SwitchService.getPanelOffsetPx(ctx, landscape0)
+                lp.x = p0[0]
+                lp.y = p0[1]
+            }
+            moveTo = { x, y ->
+                try {
+                    lp.x = x
+                    lp.y = y
+                    w.updateViewLayout(cv, lp)
+                } catch (_: Throwable) {
+                }
             }
             w.addView(cv, lp)
             o.start()
@@ -165,6 +196,7 @@ object OverlayPanel {
         } catch (t: Throwable) {
             Log.e(ModeUtil.TAG, "overlay show failed", t)
             hostView = null
+            moveTo = null
             wm = null
             owner = null
             false

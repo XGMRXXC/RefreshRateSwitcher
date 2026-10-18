@@ -235,7 +235,7 @@ fun SettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}, inset: PaddingVal
         // ---------------- 关于 ----------------
         SmallTitle("关于")
         Card(cornerRadius = t.cardRadius) {
-            BasicComponent(title = "版本", summary = "4.2.1.8")
+            BasicComponent(title = "版本", summary = "4.2.1.9")
             BasicComponent(
                 title = "root",
                 summary = when {
@@ -438,13 +438,14 @@ fun MiuixThemeSettingsScreen(st: AppState, onBack: () -> Unit) {
                         SwitchService.setBottomBarStyle(ctx, index)
                         asyncRefresh()
                     }
-                    // 模糊：本机 GPU 在 RenderThread 会段错误（设备级限制）→ 先禁止开启并标注「正在完善」
                     SuperSwitch(
                         title = "模糊",
-                        summary = "正在完善，暂不可用",
-                        checked = false,
-                        enabled = false,
-                        onCheckedChange = { },
+                        summary = if (st.blurEnabled) "已开启：顶栏、底栏、侧栏采样内容实时虚化" else "启用顶栏和底栏的模糊效果",
+                        checked = st.blurEnabled,
+                        onCheckedChange = {
+                            SwitchService.setBlur(ctx, it)
+                            asyncRefresh()
+                        },
                     )
                 }
             }
