@@ -113,8 +113,6 @@ class AppState(private val ctx: Context) {
         if (root) {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
             batteryWhitelisted = pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
-        }
-        if (!ne) {
             val p = Daemon.pid()
             if (p != daemonPid) daemonPid = p
         } else if (daemonPid != -1) {

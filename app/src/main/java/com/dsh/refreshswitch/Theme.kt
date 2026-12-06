@@ -26,14 +26,15 @@ import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 
-/** 界面风格：MIUIX（HyperOS / compose-miuix-ui）与 M3E（Material 3 Expressive）。 */
+/** 界面风格：MIUIX（HyperOS）、M3E（Material 3 Expressive）、ColorOS 17（COUI-Kit）。 */
 enum class UiStyle(val id: Int, val label: String) {
     MIUIX(0, "MIUIX"),
     M3E(1, "M3E"),
+    COUI(2, "ColorOS 17"),
     ;
 
     companion object {
-        fun of(id: Int): UiStyle = if (id == M3E.id) M3E else MIUIX
+        fun of(id: Int): UiStyle = entries.firstOrNull { it.id == id } ?: MIUIX
     }
 }
 

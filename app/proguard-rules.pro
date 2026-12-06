@@ -14,3 +14,20 @@
 -keep class com.dsh.refreshswitch.MainActivity { *; }
 -keep class com.dsh.refreshswitch.PanelActivity { *; }
 
+
+# --- MIUIX miuix-nav 运行期依赖（R8 会裁掉，必须保留）---
+-keep class androidx.lifecycle.compose.** { *; }
+-keep class top.yukonga.miuix.kmp.nav.** { *; }
+-dontwarn androidx.lifecycle.compose.**
+# --- miuix-nav 运行期依赖：R8 会裁掉这些类，必须强保留 ---
+-keepattributes *Annotation*, InnerClasses, Signature
+-keep class androidx.lifecycle.** { *; }
+-keep class androidx.lifecycle.compose.** { *; }
+-keep class top.yukonga.miuix.kmp.nav.** { *; }
+-keep class top.yukonga.miuix.kmp.blur.** { *; }
+-keep class com.dsh.refreshswitch.AppRoute { *; }
+-keep class com.dsh.refreshswitch.AppRoute$** { *; }
+-keepclassmembers class com.dsh.refreshswitch.AppRoute$** {
+    *** serializer(...);
+}
+-dontwarn androidx.lifecycle.**

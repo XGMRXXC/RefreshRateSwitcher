@@ -5,6 +5,7 @@ package com.dsh.refreshswitch
 import android.app.Activity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -53,9 +54,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.Alignment
-import top.yukonga.miuix.kmp.icon.extended.Forward
+import top.yukonga.miuix.kmp.icon.symbol.Forward
 import androidx.compose.ui.draw.rotate
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import top.yukonga.miuix.kmp.icon.symbol.Back
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -75,24 +76,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.ChevronForward
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Hide
-import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Layers
-import top.yukonga.miuix.kmp.icon.extended.ListView
-import top.yukonga.miuix.kmp.icon.extended.Lock
-import top.yukonga.miuix.kmp.icon.extended.Messages
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Replace
-import top.yukonga.miuix.kmp.icon.extended.Reset
-import top.yukonga.miuix.kmp.icon.extended.Settings as SettingsIcon
-import top.yukonga.miuix.kmp.icon.extended.Timer
-import top.yukonga.miuix.kmp.icon.extended.Unlock
-import top.yukonga.miuix.kmp.icon.extended.Tune
-import top.yukonga.miuix.kmp.icon.extended.Update
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Hide
+import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.Layers
+import top.yukonga.miuix.kmp.icon.symbol.ListView
+import top.yukonga.miuix.kmp.icon.symbol.Lock
+import top.yukonga.miuix.kmp.icon.symbol.Messages
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Reset
+import top.yukonga.miuix.kmp.icon.symbol.Timer
+import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.icon.symbol.Unlock
+import top.yukonga.miuix.kmp.icon.symbol.Update
+import top.yukonga.miuix.kmp.symbol.toImageVector
 
 // =====================================================================
 // M3E 组件 —— 参照 KernelSU（tiann/KernelSU, manager/.../ui/component/material/*）：
@@ -359,7 +357,7 @@ fun M3ePickerRow(
                     trailingIcon = {
                         if (selected) {
                             Icon(
-                                imageVector = MiuixIcons.Basic.Check,
+                                imageVector = MiuixIcons.Symbol.Ok.toImageVector(),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
@@ -392,7 +390,7 @@ fun M3eSwitch(
         modifier = modifier,
         thumbContent = {
             Icon(
-                imageVector = if (checked) MiuixIcons.Basic.Check else MiuixIcons.Close,
+                imageVector = if (checked) MiuixIcons.Symbol.Ok.toImageVector() else MiuixIcons.Symbol.Close1.toImageVector(),
                 contentDescription = null,
                 modifier = Modifier.size(SwitchDefaults.IconSize),
             )
@@ -544,7 +542,7 @@ fun M3eHomeScreen(st: AppState, onOpenOverlay: () -> Unit) {
                     },
                 )
             },
-            icon = if (st.lockEnabled) MiuixIcons.Lock else MiuixIcons.Unlock,
+            icon = if (st.lockEnabled) MiuixIcons.Symbol.Lock.toImageVector() else MiuixIcons.Symbol.Unlock.toImageVector(),
             badge = when {
                 st.lockEnabled -> "持续强制"
                 st.screen.isLtpo -> "LTPO"
@@ -652,7 +650,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
         M3eCard {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 2.dp)) {
                 M3eRow(
-                    icon = MiuixIcons.Tune,
+                    icon = MiuixIcons.Symbol.Tune.toImageVector(),
                     title = "主题设置",
                     subtitle = style.label + " · " + BarStyle.labels.getOrElse(st.bottomBarStyle) { BarStyle.labels[0] },
                     onClick = {
@@ -665,7 +663,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
 
         M3eCard {
             M3eRow(
-                icon = MiuixIcons.Tune,
+                icon = MiuixIcons.Symbol.Tune.toImageVector(),
                 title = "自动化",
                 subtitle = if (st.autoEnabled) "已开启 · 共 ${AutoRules.ruleCount(ctx)} 条规则，底栏显示「自动化」页" else "打开后底栏才会出现「自动化」页",
                 trailing = {
@@ -681,7 +679,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
 
         M3eCard {
             M3eRow(
-                icon = MiuixIcons.Messages,
+                icon = MiuixIcons.Symbol.Messages.toImageVector(),
                 title = "常驻通知",
                 subtitle = "在通知栏显示当前刷新率与快捷挡位按钮",
                 trailing = {
@@ -694,7 +692,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
                 },
             )
             M3eRow(
-                icon = MiuixIcons.Messages,
+                icon = MiuixIcons.Symbol.Messages.toImageVector(),
                 title = "Toast 提示",
                 subtitle = if (st.toastEnabled) "显示全部操作提示" else "已关闭，所有 toast 都不再弹出",
                 trailing = {
@@ -707,7 +705,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
                 },
             )
             M3eRow(
-                icon = MiuixIcons.Update,
+                icon = MiuixIcons.Symbol.Update.toImageVector(),
                 title = "守护状态",
                 subtitle = if (st.notifyEnabled) "通知栏常驻 · 前台服务运行中"
                 else if (st.daemonPid > 0) "root 守护运行中 · PID ${st.daemonPid}"
@@ -717,7 +715,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
 
         M3eCard {
             M3eRow(
-                icon = MiuixIcons.Hide,
+                icon = MiuixIcons.Symbol.Hide.toImageVector(),
                 title = "隐藏桌面图标",
                 subtitle = "隐藏后仍可从悬浮窗右上角进入本应用",
                 trailing = {
@@ -730,7 +728,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
                 },
             )
             M3eRow(
-                icon = MiuixIcons.ListView,
+                icon = MiuixIcons.Symbol.ListView.toImageVector(),
                 title = "隐藏后台任务",
                 subtitle = "最近任务列表里看不到本应用，服务照常运行",
                 trailing = {
@@ -746,7 +744,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
 
         M3eCard {
             M3eRow(
-                icon = MiuixIcons.Layers,
+                icon = MiuixIcons.Symbol.Layers.toImageVector(),
                 title = "悬浮窗权限",
                 subtitle = if (st.overlayGranted) "已开启，通知点击直接弹出悬浮面板" else "未开启，将降级为对话框面板",
                 trailing = {
@@ -757,7 +755,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
                 },
             )
             M3eRow(
-                icon = MiuixIcons.Timer,
+                icon = MiuixIcons.Symbol.Timer.toImageVector(),
                 title = "电池优化白名单",
                 subtitle = if (st.batteryWhitelisted) "已加入，不易被系统回收" else "未加入，可能被系统回收",
                 trailing = {
@@ -767,7 +765,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
                 },
             )
             M3eRow(
-                icon = MiuixIcons.Refresh,
+                icon = MiuixIcons.Symbol.Refresh.toImageVector(),
                 title = "自启动（HyperOS）",
                 subtitle = "允许后台自启，被杀后可自动恢复",
                 trailing = {
@@ -778,7 +776,7 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
                 },
             )
             M3eRow(
-                icon = MiuixIcons.Reset,
+                icon = MiuixIcons.Symbol.Reset.toImageVector(),
                 title = "重启常驻服务",
                 subtitle = "立即重新拉起服务与守护任务",
                 trailing = {
@@ -794,9 +792,9 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
         }
 
         M3eCard {
-            M3eRow(MiuixIcons.Info, "版本", "4.2.4")
+            M3eRow(MiuixIcons.Symbol.Info.toImageVector(), "版本", "4.2.3")
             M3eRow(
-                if (st.root) MiuixIcons.Lock else MiuixIcons.Unlock,
+                if (st.root) MiuixIcons.Symbol.Lock.toImageVector() else MiuixIcons.Symbol.Unlock.toImageVector(),
                 "root",
                 when {
                     !st.rootChecked -> "检测中…"
@@ -823,12 +821,14 @@ fun M3eSettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}) {
 // M3E 悬浮面板
 // =====================================================================
 
-/** M3E 悬浮面板外壳：全屏透明 + 居中卡片，点空白处关闭。 */
+/** M3E 悬浮面板外壳：填满窗口 100% 尺寸，进退场由窗口级 OverlayGlassAnimation 统一驱动。 */
 @Composable
-fun M3ePanelRoot(onClose: () -> Unit, onOpenApp: () -> Unit, onResetPosition: () -> Unit = {}) {
+fun M3ePanelRoot(
+    translucent: Boolean,
+    onOpenApp: () -> Unit,
+) {
     val ctx = LocalContext.current
     val st = remember { AppState(ctx) }
-    val density = LocalDensity.current
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -837,58 +837,46 @@ fun M3ePanelRoot(onClose: () -> Unit, onOpenApp: () -> Unit, onResetPosition: ()
         }
     }
 
-    val dm = ctx.resources.displayMetrics
-    val cardWidthPx = minOf(dm.widthPixels * 0.66f, 320f * dm.density)
-    val cardWidth = with(density) { cardWidthPx.toDp() }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) { detectTapGestures { onClose() } },
-        contentAlignment = Alignment.Center,
-    ) {
-        PanelEnterExit(dismissing = OverlayPanel.dismissingState.value) {
-            M3ePanelContent(
-                st = st,
-                modifier = Modifier
-                    .width(cardWidth)
-                    .shadow(16.dp, RoundedCornerShape(28.dp))
-                    .pointerInput(Unit) { detectTapGestures { } },
-                onOpenApp = onOpenApp,
-                onResetPosition = onResetPosition,
-            )
-        }
-    }
-
-    // 退场动画播完即移除窗口
-    LaunchedEffect(OverlayPanel.dismissingState.value) {
-        if (OverlayPanel.dismissingState.value) {
-            delay(200)
-            OverlayPanel.finishHide()
-        }
+    Box(Modifier.fillMaxWidth()) {
+        M3ePanelContent(
+            st = st,
+            modifier = Modifier.fillMaxWidth(),
+            translucent = translucent,
+            onOpenApp = onOpenApp,
+        )
     }
 }
 
-/** M3E 悬浮面板内容。 */
+/** M3E 悬浮面板内容（与实时硬件模糊配合，去掉会被窗口裁切的外部阴影）。 */
 @Composable
 fun M3ePanelContent(
     st: AppState,
     modifier: Modifier = Modifier,
+    translucent: Boolean = false,
     onOpenApp: () -> Unit,
-    onResetPosition: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val refresh = m3eAsyncRefresh(st)
     val locked = st.lockEnabled && st.lockedFps > 0
+    val shape = RoundedCornerShape(OverlayPanel.CARD_RADIUS_DP.dp)
 
     Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(24.dp),
-        shadowElevation = 8.dp,
+        modifier = modifier.border(
+            0.75.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (translucent) 0.55f else 0.35f),
+            shape,
+        ),
+        color = if (translucent) {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        shape = shape,
+        shadowElevation = 0.dp,
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
             // ---- 标题行：小标题 + 进入应用 ----
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -897,19 +885,9 @@ fun M3ePanelContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
+                // 进入应用
                 Icon(
-                    imageVector = MiuixIcons.Reset,
-                    contentDescription = "恢复默认位置",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable { Haptics.click(view); onResetPosition() }
-                        .padding(7.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = MiuixIcons.Forward,
+                    imageVector = MiuixIcons.Symbol.Forward.toImageVector(),
                     contentDescription = "进入应用",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
@@ -1027,7 +1005,7 @@ fun M3ePanelContent(
             }
 
             Text(
-                text = rememberForegroundRuleText() + "\n长按面板可拖动位置",
+                text = rememberForegroundRuleText() + "\n点击面板外任意位置关闭",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -1036,29 +1014,10 @@ fun M3ePanelContent(
                     .padding(top = 12.dp),
             )
         }
-    }
-
-
-}
-
-/** 悬浮窗底部提示：当前前台应用是否有自动化规则。 */
-@Composable
-private fun rememberForegroundRuleText(): String {
-    val ctx = LocalContext.current
-    var text by remember { mutableStateOf("当前应用不处于自动化设置中") }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val t = withContext(Dispatchers.IO) {
-                val pkg = AutoRules.foregroundPackage()
-                val fps = if (pkg.isNullOrEmpty()) 0 else AutoRules.ruleFps(ctx, pkg)
-                if (fps > 0) "当前应用处于自动化设置中，设置的刷新率为 ${fps}Hz"
-                else "当前应用不处于自动化设置中"
-            }
-            text = t
-            kotlinx.coroutines.delay(1000)
         }
     }
-    return text
+
+
 }
 
 /** M3E 主题设置（二级界面）。 */
@@ -1090,10 +1049,10 @@ fun M3eThemeSettingsScreen(st: AppState, onBack: () -> Unit) {
                         minHeight = 40.dp,
                     ) {
                         Icon(
-                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            imageVector = MiuixIcons.Symbol.Back.toImageVector(),
                             contentDescription = "返回",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp).rotate(180f),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     Spacer(Modifier.width(6.dp))

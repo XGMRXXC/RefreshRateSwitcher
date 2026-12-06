@@ -1,64 +1,19 @@
 package com.dsh.refreshswitch
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
-import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.scaleIn
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.ui.Alignment
-import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
-import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
-import top.yukonga.miuix.kmp.basic.NavigationRail
-import top.yukonga.miuix.kmp.basic.NavigationRailItem
-import top.yukonga.miuix.kmp.basic.NavigationRailValue
-import top.yukonga.miuix.kmp.basic.rememberNavigationRailState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.ChevronForward
-import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
+import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
 
 /** MIUIX 底栏样式：仅「标准」与「悬浮底栏」。 */
 object BarStyle {
@@ -69,49 +24,70 @@ object BarStyle {
 }
 
 /**
- * MIUIX 悬浮底栏 —— 使用**官方 API** `FloatingNavigationBar` + `FloatingNavigationBarItem`
- * （横屏时退化为官方 `NavigationRail`，因为官方悬浮栏只支持水平方向）。
+ * OS4 官方悬浮玻璃底栏（竖屏 / 手机）：
+ * 直接使用 MIUIX 0.9.5+ `miuix-glass` 提供的 [GlassNavigationBar]：
+ *   - 官方液态柔光玻璃材质（backdrop 为 null 时自动退化为 surfaceContainer 纯色）
+ *   - 官方描边、阴影、按压透明度、拖拽预览与松手切页交互
+ *   - 自带系统导航栏安全区 inset
  */
 @Composable
-fun MiuixFloatingNav(
+fun MiuixGlassBottomBar(
     items: List<Pair<ImageVector, String>>,
     selected: Int,
     onSelect: (Int) -> Unit,
-    vertical: Boolean = false,
+    backdrop: LayerBackdrop? = null,
+    modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
-    if (vertical) {
-        // 官方可展开侧栏（折叠 + 选中项文本弹出）
-        val railState = rememberNavigationRailState(NavigationRailValue.Collapsed)
-        NavigationRail(state = railState) {
-            items.forEachIndexed { i, (icon, label) ->
-                NavigationRailItem(
-                    selected = i == selected,
-                    onClick = { Haptics.click(view); onSelect(i) },
-                    icon = icon,
-                    label = label,
-                )
-            }
-        }
-        return
+    val glassItems = remember(items) {
+        items.map { (icon, label) -> GlassNavigationItem(icon = icon, label = label) }
     }
-    FloatingNavigationBar(
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        items.forEachIndexed { i, (icon, label) ->
-            FloatingNavigationBarItem(
-                selected = i == selected,
-                onClick = {
-                    Haptics.click(view)
-                    onSelect(i)
-                },
-                icon = icon,
-                label = label,
-            )
-        }
-    }
+    GlassNavigationBar(
+        items = glassItems,
+        selectedIndex = selected,
+        onSelect = { idx ->
+            Haptics.click(view)
+            onSelect(idx)
+        },
+        backdrop = backdrop,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+    )
 }
 
+/**
+ * OS4 官方宽屏悬浮玻璃侧边栏（平板横屏适配）：
+ * 直接使用 MIUIX 0.9.5+ `miuix-glass` 提供的 [GlassNavigationRail]：
+ *   - 折叠态：顶部居中的纯文字玻璃药丸（带展开开关，支持横向拖拽切页）
+ *   - 展开态：左侧悬浮玻璃侧栏（图标 + 文字，支持平滑形变展开/收起）
+ */
+@Composable
+fun MiuixGlassRail(
+    items: List<Pair<ImageVector, String>>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    backdrop: LayerBackdrop? = null,
+    state: GlassNavigationRailState = rememberGlassNavigationRailState(initialExpanded = false),
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val glassItems = remember(items) {
+        items.map { (icon, label) -> GlassNavigationItem(icon = icon, label = label) }
+    }
+    GlassNavigationRail(
+        items = glassItems,
+        selectedIndex = selected,
+        onSelect = { idx ->
+            Haptics.click(view)
+            onSelect(idx)
+        },
+        backdrop = backdrop,
+        state = state,
+        modifier = modifier,
+        defaultWindowInsetsPadding = true,
+    )
+}
 
 /** MIUIX 单选行：直接用 MIUIX 原生 SuperDropdown（行 + ⌃⌄ + 原生 popup）。 */
 @Composable

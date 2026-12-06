@@ -1,7 +1,7 @@
-# 一键构建 MIUIX Compose 版 APK（Gradle + Kotlin 2.3.20 + Compose MP 1.10.3 + MIUIX 0.8.8）
+﻿# 一键构建 MIUIX Compose 版 APK（Gradle 9.3.1 + Kotlin 2.5.0 + AndroidX Compose 1.13.0 + MIUIX 0.9.5-rc04）
 $ErrorActionPreference = 'Stop'
 $env:JAVA_HOME = "D:\android-build\jdk\jdk-21.0.12.1+1"
-$gradle = "D:\android-build\gradle\gradle-8.14.3\bin\gradle.bat"
+$gradle = "D:\android-build\gradle\gradle-9.3.1\bin\gradle.bat"
 $proj   = "D:\android-build\capp"
 
 if (-not (Test-Path $gradle)) { throw "未找到 Gradle: $gradle" }

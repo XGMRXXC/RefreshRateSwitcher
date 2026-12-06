@@ -25,9 +25,13 @@ public final class ModeUtil {
     /** SurfaceFlinger 设置显示模式的事务码（HyperOS 实测有效） */
     private static final int SF_SET_MODE_CODE = 1035;
 
-    private static long lastFpsReadAt = 0L;
-    private static int lastFpsValue = -1;
-    private static Boolean suOk = null;
+    private static volatile long lastFpsReadAt = 0L;
+    private static volatile int lastFpsValue = -1;
+    private static volatile Boolean suOk = null;
+    private static volatile long lastRootProbeAt = 0L;
+    private static volatile boolean directSysfsDenied = false;
+    private static volatile java.util.Map<Integer, Integer> cachedSfMap = null;
+    private static volatile long cachedSfMapAt = 0L;
 
     public static final class Mode {
         public final int id;
@@ -92,10 +96,14 @@ public final class ModeUtil {
         if (now - lastFpsReadAt < 800) return lastFpsValue;
         lastFpsReadAt = now;
 
-        try (BufferedReader r = new BufferedReader(new java.io.FileReader(PANEL_FPS_PATH))) {
-            String s = r.readLine();
-            if (s != null) { lastFpsValue = Integer.parseInt(s.trim()); return lastFpsValue; }
-        } catch (Throwable ignored) {}
+        if (!directSysfsDenied) {
+            try (BufferedReader r = new BufferedReader(new java.io.FileReader(PANEL_FPS_PATH))) {
+                String s = r.readLine();
+                if (s != null) { lastFpsValue = Integer.parseInt(s.trim()); return lastFpsValue; }
+            } catch (Throwable ignored) {
+                directSysfsDenied = true;
+            }
+        }
 
         if (hasRoot()) {
             String s = suOut("cat " + PANEL_FPS_PATH);
@@ -108,6 +116,11 @@ public final class ModeUtil {
         }
         lastFpsValue = -1;
         return -1;
+    }
+
+    /** 使刷新率读取缓存失效（切挡后立即生效，避免下次读取拿到旧值）。 */
+    public static void invalidateFpsCache() {
+        lastFpsReadAt = 0L;
     }
 
     /** 当前刷新率的 Hz；优先 sysfs，其次 framework。 */
@@ -129,12 +142,10 @@ public final class ModeUtil {
      * （例如小米 17 Pro 是 1→0、3→5、4→6），所以不能一律减一。
      */
     public static boolean applyMode(Context ctx, int modeId) {
-        // 0) 只要能用悬浮层：同时发「模式 + 固定帧率」请求。
-        //    这是抬高 LTPO 下限的关键 —— 系统会把 app request 范围钉成 [fps, fps]，
-        //    空闲时不会再把刷新率降下去。
+        // 0) 免 root 兜底：叠加 1x1 透明悬浮层请求目标模式（有 root 时不创建，避免闪烁 1x1 窗口）
         Mode want = findById(listModes(ctx), modeId);
         int wantFps = want != null ? want.fpsInt() : -1;
-        if (wantFps > 0 && OverlayModeSwitch.supported(ctx)) {
+        if (!hasRoot() && wantFps > 0 && OverlayModeSwitch.supported(ctx)) {
             OverlayModeSwitch.request(ctx, modeId, wantFps);
         }
 
@@ -147,26 +158,32 @@ public final class ModeUtil {
             return wantFps > 0 && OverlayModeSwitch.supported(ctx);
         }
         boolean ok = false;
+        StringBuilder batch = new StringBuilder();
+        if (wantFps > 0) {
+            batch.append("settings put secure miui_refresh_rate ").append(wantFps)
+                    .append("; settings put secure user_refresh_rate ").append(wantFps)
+                    .append("; settings put system plugin_refresh_rate ").append(wantFps)
+                    .append("; setprop persist.sys.refreshswitch.lock_fps ").append(wantFps)
+                    .append("; ");
+        }
         Display.Mode target = frameworkModeById(ctx, modeId);
         if (target != null) {
-            String cmd = "cmd display set-user-preferred-display-mode "
-                    + target.getPhysicalWidth() + " " + target.getPhysicalHeight() + " "
-                    + Math.round(target.getRefreshRate()) + " " + SwitchService.getTargetDisplay(ctx);
-            ok = exec(cmd);
+            batch.append("cmd display set-user-preferred-display-mode ")
+                    .append(target.getPhysicalWidth()).append(' ')
+                    .append(target.getPhysicalHeight()).append(' ')
+                    .append(Math.round(target.getRefreshRate())).append(' ')
+                    .append(SwitchService.getTargetDisplay(ctx)).append("; ");
         }
-
-        // 1.5) HyperOS：同时写安全设置里的刷新率上限。
-        // 这类 LTPO 机型上只切 SurfaceFlinger 模式会被自适应逻辑覆盖，写 miui_refresh_rate 才真正生效。
-        if (hasRoot()) {
-            Mode capMode = findById(listModes(ctx), modeId);
-            if (capMode != null) setRefreshRateCap(capMode.fpsInt());
-        }
-
-        // 2) root 兜底：SurfaceFlinger 事务（索引尽量解析准确）
         int sfIndex = sfIndexFor(ctx, modeId);
         if (sfIndex >= 0) {
-            ok = exec("service call SurfaceFlinger " + SF_SET_MODE_CODE + " i32 " + sfIndex) || ok;
+            batch.append("service call SurfaceFlinger ").append(SF_SET_MODE_CODE)
+                    .append(" i32 ").append(sfIndex)
+                    .append("; service call SurfaceFlinger 1006");
         }
+        if (batch.length() > 0) {
+            ok = exec(batch.toString());
+        }
+        invalidateFpsCache();
         return ok;
     }
 
@@ -180,28 +197,37 @@ public final class ModeUtil {
         return null;
     }
 
-    /**
-     * modeId → SurfaceFlinger 模式索引。
-     * 先从 dumpsys display 里解析 sfModeId（root 可用），失败则退回 modeId-1。
-     */
-    public static int sfIndexFor(Context ctx, int modeId) {
+    /** 解析并缓存主屏 modeId → SurfaceFlinger sfModeId 映射（60 秒缓存，避免每次切挡重复 dumpsys）。 */
+    public static java.util.Map<Integer, Integer> sfIndexMap() {
+        long now = System.currentTimeMillis();
+        java.util.Map<Integer, Integer> cached = cachedSfMap;
+        if (cached != null && now - cachedSfMapAt < 60_000L) return cached;
+        java.util.Map<Integer, Integer> map = new java.util.HashMap<>();
         try {
-            // 只取第一段 DisplayDeviceInfo（即主屏 display 0）的 supportedModes，
-            // 避免解析到第二块屏幕（本机有两块屏）导致索引错位
             String dump = suOut("dumpsys display | grep -m1 'supportedModes'");
             if (dump != null) {
-                // 解析 supportedModes 列表：{id=1, ..., sfModeId=0, ...}
                 java.util.regex.Matcher m = java.util.regex.Pattern
                         .compile("id=(\\d+)[^}]*?sfModeId=(\\d+)").matcher(dump);
                 while (m.find()) {
-                    if (Integer.parseInt(m.group(1)) == modeId) {
-                        return Integer.parseInt(m.group(2));
-                    }
+                    map.put(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)));
                 }
             }
         } catch (Throwable ignored) {
         }
-        return modeId - 1;
+        if (!map.isEmpty()) {
+            cachedSfMap = map;
+            cachedSfMapAt = now;
+        }
+        return map;
+    }
+
+    /**
+     * modeId → SurfaceFlinger 模式索引。
+     * 优先查缓存的 dumpsys display sfModeId，失败则退回 modeId-1。
+     */
+    public static int sfIndexFor(Context ctx, int modeId) {
+        Integer idx = sfIndexMap().get(modeId);
+        return idx != null ? idx : (modeId - 1);
     }
 
     /**
@@ -251,11 +277,19 @@ public final class ModeUtil {
     // ---------- root ----------
 
     public static boolean hasRoot() {
-        if (suOk == null) suOk = (suOut("id") != null);
-        return suOk;
+        if (Boolean.TRUE.equals(suOk)) return true;
+        long now = System.currentTimeMillis();
+        if (suOk == null || now - lastRootProbeAt > 3000L) {
+            lastRootProbeAt = now;
+            suOk = (suOut("id") != null);
+        }
+        return Boolean.TRUE.equals(suOk);
     }
 
-    public static void resetRootCache() { suOk = null; }
+    public static void resetRootCache() {
+        suOk = null;
+        lastRootProbeAt = 0L;
+    }
 
     /** 加入电池优化白名单，降低被系统杀掉的概率（需 root）。 */
     /** 用 root 直接授予悬浮窗权限（appops allow）：重装/崩溃后免去手动去系统设置授权。 */
@@ -275,7 +309,16 @@ public final class ModeUtil {
                 String l;
                 while ((l = r.readLine()) != null) sb.append(l).append('\n');
             }
-            if (p.waitFor() != 0) { Log.w(TAG, "su rc!=0 cmd=" + cmd); return null; }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                if (!p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) {
+                    Log.w(TAG, "su timeout cmd=" + cmd);
+                    p.destroyForcibly();
+                    return null;
+                }
+                if (p.exitValue() != 0) { Log.w(TAG, "su rc!=0 cmd=" + cmd); return null; }
+            } else {
+                if (p.waitFor() != 0) { Log.w(TAG, "su rc!=0 cmd=" + cmd); return null; }
+            }
             return sb.toString();
         } catch (Throwable t) {
             Log.e(TAG, "su failed: " + t);

@@ -16,6 +16,23 @@
         <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
     </style>
 
+    <!-- 悬浮窗窗口级进退场动画：由 SurfaceFlinger 同步缩放/淡入淡出窗口内容与硬件 BlurRegion -->
+    <style name="OverlayGlassAnimation">
+        <item name="android:windowEnterAnimation">@anim/overlay_enter</item>
+        <item name="android:windowExitAnimation">@anim/overlay_exit</item>
+    </style>
+
+    <!-- 悬浮窗实时毛玻璃对话框主题：无标题、透明窗口、无整屏变暗（交由 SurfaceFlinger 局部实时模糊） -->
+    <style name="OverlayGlassDialog" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@style/OverlayGlassAnimation</item>
+    </style>
+
     <!-- 无界面跳板：完全透明、无动画 -->
     <style name="Trampoline" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@android:color/transparent</item>

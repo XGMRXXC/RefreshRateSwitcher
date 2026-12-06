@@ -2,16 +2,15 @@ package top.yukonga.miuix.kmp.extra
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.dsh.refreshswitch.LocalBlurBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 
 /**
- * MIUIX 0.9.x 兼容层。
+ * MIUIX 0.9.5+ 兼容层。
  *
- * 0.9.x 把 Super* 组件从 `miuix-ui` 移到了 **`miuix-preference`**
- * （`SwitchPreference` / `WindowDropdownPreference` / `WindowSpinnerPreference` …）。
- * 这里保持**同名同包 + 同参数**，调用点零改动，但内部**全部委托给 MIUIX 原生组件** ——
- * 不再手搓弹层与定位（手搓版本的下拉位置不正确）。
+ * - `SuperSwitch` → `SwitchPreference`
+ * - `SuperDropdown` → OS4 官方 `GlassDropdownPreference`（带实时 backdrop 玻璃材质 + 弹性形变弹层）
  */
 @Composable
 fun SuperSwitch(
@@ -39,17 +38,19 @@ fun SuperDropdown(
     title: String,
     summary: String? = null,
     showValue: Boolean = true,
-    @Suppress("UNUSED_PARAMETER") renderInRootScaffold: Boolean = true,
+    renderInRootScaffold: Boolean = true,
     startAction: (@Composable () -> Unit)? = null,
     onSelectedIndexChange: (Int) -> Unit,
 ) {
-    WindowDropdownPreference(
+    GlassDropdownPreference(
+        onSelectedIndexChange = onSelectedIndexChange,
         items = items,
         selectedIndex = selectedIndex,
         title = title,
+        backdrop = LocalBlurBackdrop.current,
         summary = summary,
         showValue = showValue,
+        renderInRootScaffold = renderInRootScaffold,
         startAction = startAction,
-        onSelectedIndexChange = onSelectedIndexChange,
     )
 }

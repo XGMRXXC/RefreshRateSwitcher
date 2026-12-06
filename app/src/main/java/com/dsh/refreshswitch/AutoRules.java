@@ -1,7 +1,6 @@
 package com.dsh.refreshswitch;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Handler;
@@ -22,7 +21,8 @@ import java.util.regex.Pattern;
  * 前台应用监测 + 按应用自动切换刷新率。
  *
  * 规则存在 cfg 的 auto_rules 里，格式 "pkg=fps;pkg=fps;"。
- * 进入命中规则的应用时：记住当前刷新率与锁定状态 → 切到规则值并临时锁定；
+ * 进入命中规则的应用时：记住当前刷新率与锁定状态 → 切到规则值（不改变锁定开关）；
+ * 停留期间若被系统/游戏覆盖回其他刷新率：自动兜底重设；
  * 离开该应用时：恢复记住的刷新率与锁定状态。修改规则与恢复时给 toast 提示。
  */
 public final class AutoRules {
@@ -32,13 +32,16 @@ public final class AutoRules {
     private static final String KEY_RULES = "auto_rules";
 
     private static final Pattern PKG_IN_DUMP = Pattern.compile("([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)/");
+    private static final Object LOCK = new Object();
 
     // ---------------- 运行时状态 ----------------
-    private static String lastFg = null;        // 上一次的前台包名
-    private static String activePkg = null;     // 当前正在被自动化接管的应用
-    private static int savedFps = -1;           // 接管前的刷新率
-    private static boolean savedLock = true;    // 接管前的锁定开关
-    private static int savedLockFps = -1;       // 接管前的锁定目标
+    private static volatile String lastFg = null;        // 上一次的前台包名
+    private static volatile String activePkg = null;     // 当前正在被自动化接管的应用
+    private static volatile int activeRuleFps = -1;      // 当前接管应用的规则目标刷新率
+    private static volatile int savedFps = -1;           // 接管前的刷新率
+    private static volatile boolean savedLock = true;    // 接管前的锁定开关
+    private static volatile int savedLockFps = -1;       // 接管前的锁定目标
+    private static volatile long lastEnforceAt = 0L;     // 上次规则兜底重设时间
 
     private AutoRules() {}
 
@@ -50,7 +53,11 @@ public final class AutoRules {
 
     public static void setEnabled(Context ctx, boolean on) {
         SwitchService.prefs(ctx).edit().putBoolean(KEY_AUTO, on).apply();
-        if (!on) reset();
+        if (!on) {
+            synchronized (LOCK) {
+                reset();
+            }
+        }
         Daemon.sync(ctx);
     }
 
@@ -105,6 +112,7 @@ public final class AutoRules {
         if (fps <= 0) map.remove(pkg);
         else map.put(pkg, fps);
         saveRules(ctx, map);
+        Daemon.sync(ctx);
 
         String label = appLabel(ctx, pkg);
         String msg = fps <= 0
@@ -112,25 +120,67 @@ public final class AutoRules {
                 : "「" + label + "」打开时自动切到 " + fps + "Hz";
         toast(ctx, msg);
 
-        // 规则被改的应用正好在前台：立即生效
-        if (fps > 0 && pkg.equals(lastFg)) {
-            if (!pkg.equals(activePkg)) apply(ctx, pkg, fps, true);
-        } else if (fps <= 0 && pkg.equals(activePkg)) {
-            restore(ctx, true);
-        }
+        // 规则被改的应用正好在前台：放到后台线程立即生效，避免阻塞 UI 线程
+        final Context appCtx = ctx.getApplicationContext();
+        new Thread(() -> {
+            synchronized (LOCK) {
+                if (fps > 0 && pkg.equals(lastFg)) {
+                    boolean keepSaved = pkg.equals(activePkg);
+                    apply(appCtx, pkg, fps, false, keepSaved);
+                } else if (fps <= 0 && pkg.equals(activePkg)) {
+                    restore(appCtx, true);
+                }
+            }
+        }, "auto-rule-apply").start();
     }
 
     // ---------------- 前台应用 ----------------
 
-    /** 读取当前前台包名（需 root）。 */
+    /** 忽略系统临时浮层（通知栏、音量条、权限弹窗等），避免误判离开前台应用。 */
+    private static boolean isTransientOverlay(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        return "com.android.systemui".equals(pkg)
+                || "android".equals(pkg)
+                || "com.android.permissioncontroller".equals(pkg)
+                || "com.lbe.security.miui".equals(pkg);
+    }
+
+    /** 读取当前前台包名（需 root）。优先 dumpsys window displays，回退 dumpsys activity activities。 */
     public static String foregroundPackage() {
-        String out = ModeUtil.suOut("dumpsys activity activities | grep -m1 -E 'mResumedActivity|topResumedActivity'");
-        String pkg = extract(out);
-        if (pkg == null) {
-            out = ModeUtil.suOut("dumpsys window | grep -m1 -E 'mCurrentFocus|mFocusedApp'");
-            pkg = extract(out);
+        // 1) 优先查窗口焦点：速度快、无 dumpsys activity 的 EPIPE 噪声，且支持分屏/小窗真实焦点
+        String winDump = ModeUtil.suOut("dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'");
+        if (winDump != null && !winDump.isEmpty()) {
+            for (String line : winDump.split("\n")) {
+                if (line.contains("mCurrentFocus=")) {
+                    String p = extract(line);
+                    if (p != null && !isTransientOverlay(p)) return p;
+                }
+            }
+            for (String line : winDump.split("\n")) {
+                if (line.contains("mFocusedApp=")) {
+                    String p = extract(line);
+                    if (p != null && !isTransientOverlay(p)) return p;
+                }
+            }
         }
-        return pkg;
+
+        // 2) 回退 Activity 栈：优先匹配 topResumedActivity，再匹配 mResumedActivity
+        String actDump = ModeUtil.suOut("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'");
+        if (actDump != null && !actDump.isEmpty()) {
+            for (String line : actDump.split("\n")) {
+                if (line.contains("topResumedActivity")) {
+                    String p = extract(line);
+                    if (p != null && !isTransientOverlay(p)) return p;
+                }
+            }
+            for (String line : actDump.split("\n")) {
+                if (line.contains("mResumedActivity")) {
+                    String p = extract(line);
+                    if (p != null && !isTransientOverlay(p)) return p;
+                }
+            }
+        }
+        return null;
     }
 
     private static String extract(String dump) {
@@ -147,11 +197,13 @@ public final class AutoRules {
 
     // ---------------- 主循环 ----------------
 
-    /** 每秒调用一次；allowToast 仅在前台服务进程里为 true。 */
+    /** 周期调用（运行在 SwitchService 后台线程）；allowToast 仅在前台服务进程里为 true。 */
     public static void tick(Context ctx, boolean allowToast) {
         if (!isEnabled(ctx)) {
-            if (activePkg != null) restore(ctx, allowToast);
-            lastFg = null;
+            synchronized (LOCK) {
+                if (activePkg != null) restore(ctx, allowToast);
+                lastFg = null;
+            }
             return;
         }
         String fg;
@@ -160,37 +212,85 @@ public final class AutoRules {
         } catch (Throwable t) {
             return;
         }
-        if (fg == null || fg.equals(lastFg)) return;
+        if (fg == null) return;
 
-        String prev = lastFg;
-        lastFg = fg;
+        synchronized (LOCK) {
+            int wantFps = ruleFps(ctx, fg);
 
-        // 离开被接管的应用：若新前台自身也有规则，直接换规则，不必先恢复
-        if (activePkg != null && !fg.equals(activePkg)) {
-            int newRule = ruleFps(ctx, fg);
-            if (newRule <= 0) restore(ctx, allowToast);
-            else activePkg = null;
+            if (!fg.equals(lastFg)) {
+                String prev = lastFg;
+                lastFg = fg;
+                Log.d(ModeUtil.TAG, "auto fg: " + prev + " -> " + fg + " (rule=" + wantFps + ")");
+
+                boolean hadActive = (activePkg != null);
+                // 离开被接管的应用：若新前台无规则则恢复；若新前台也有规则则保留接管前保存的原始状态直接切挡
+                if (hadActive && !fg.equals(activePkg)) {
+                    if (wantFps <= 0) {
+                        restore(ctx, allowToast);
+                        return;
+                    } else {
+                        activePkg = null;
+                        activeRuleFps = -1;
+                    }
+                }
+
+                if (wantFps > 0 && !fg.equals(activePkg)) {
+                    apply(ctx, fg, wantFps, allowToast, hadActive);
+                }
+                return;
+            }
+
+            // 前台包名未变：
+            // 1) 若该应用有规则但尚未接管（例如刚开启自动化/服务刚拉起/上次下发失败），立即补触发
+            if (wantFps > 0 && !fg.equals(activePkg)) {
+                apply(ctx, fg, wantFps, allowToast, false);
+                return;
+            }
+            // 2) 若规则被清除，立即恢复
+            if (wantFps <= 0 && fg.equals(activePkg)) {
+                restore(ctx, allowToast);
+                return;
+            }
+            // 3) 若正在接管且应用/HyperOS 后台把刷新率覆盖回了其他挡位，静默重设一次（即使未开全局锁定）
+            if (wantFps > 0 && fg.equals(activePkg)) {
+                if (activeRuleFps != wantFps) {
+                    apply(ctx, fg, wantFps, allowToast, true);
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastEnforceAt >= 1200L) {
+                    int cur = ModeUtil.realPanelFps();
+                    if (cur > 0 && cur != wantFps) {
+                        ModeUtil.Mode m = ModeUtil.findByFps(ctx, wantFps, 1);
+                        if (m != null) {
+                            lastEnforceAt = now;
+                            Log.i(ModeUtil.TAG, "auto enforce: " + fg + " real=" + cur + " -> " + wantFps + "Hz");
+                            if (savedLock) SwitchService.lockTo(ctx, m.id, wantFps);
+                            else ModeUtil.applyMode(ctx, m.id);
+                            OverlayPanel.refresh();
+                        }
+                    }
+                }
+            }
         }
-
-        int fps = ruleFps(ctx, fg);
-        if (fps > 0 && !fg.equals(activePkg)) {
-            apply(ctx, fg, fps, allowToast);
-        }
-        if (prev != null && prev.equals(fg)) lastFg = fg;
     }
 
-    private static void apply(Context ctx, String pkg, int fps, boolean allowToast) {
-        // 记住进入前的状态
-        savedFps = ModeUtil.currentFps(ctx);
-        savedLock = SwitchService.isLockEnabled(ctx);
-        savedLockFps = SwitchService.lockedFps(ctx);
-        activePkg = pkg;
+    private static void apply(Context ctx, String pkg, int fps, boolean allowToast, boolean keepSaved) {
+        // 记住进入前的状态（从规则应用 A 直接切到规则应用 B 时保留进入 A 之前的原始状态）
+        if (!keepSaved || savedFps <= 0) {
+            savedFps = ModeUtil.currentFps(ctx);
+            savedLock = SwitchService.isLockEnabled(ctx);
+            savedLockFps = SwitchService.lockedFps(ctx);
+        }
 
         ModeUtil.Mode m = ModeUtil.findByFps(ctx, fps, 1);
         if (m == null) {
             Log.w(ModeUtil.TAG, "auto: no mode for " + fps + "Hz");
             return;
         }
+        activePkg = pkg;
+        activeRuleFps = fps;
+        lastEnforceAt = System.currentTimeMillis();
         // 触发自动化时**不改变锁定状态**：原本锁定就只改锁定目标，原本未锁定（含 LTPO 设备）
         // 只切换刷新率，绝不自动开启锁定。
         if (savedLock) {
@@ -199,13 +299,14 @@ public final class AutoRules {
             ModeUtil.applyMode(ctx, m.id);
         }
         OverlayPanel.refresh();
-        Log.i(ModeUtil.TAG, "auto: " + pkg + " -> " + fps + "Hz (saved " + savedFps + ")");
-        if (allowToast) toast(ctx, appLabel(ctx, pkg) + " → " +  + fps + "Hz");
+        Log.i(ModeUtil.TAG, "auto: " + pkg + " -> " + fps + "Hz (saved " + savedFps + ", lock=" + savedLock + ")");
+        if (allowToast) toast(ctx, appLabel(ctx, pkg) + " → " + fps + "Hz");
     }
 
     private static void restore(Context ctx, boolean allowToast) {
         if (activePkg == null) {
             savedFps = -1;
+            activeRuleFps = -1;
             return;
         }
         String from = appLabel(ctx, activePkg);
@@ -214,8 +315,9 @@ public final class AutoRules {
         int lockFps = savedLockFps;
         reset();
 
-        if (back <= 0) back = ModeUtil.currentFps(ctx);
-        ModeUtil.Mode m = ModeUtil.findByFps(ctx, back, 1);
+        int backFps = (lock && lockFps > 0) ? lockFps : back;
+        if (backFps <= 0) backFps = ModeUtil.currentFps(ctx);
+        ModeUtil.Mode m = ModeUtil.findByFps(ctx, backFps, 1);
         if (m != null) {
             if (lock && lockFps > 0) {
                 SwitchService.lockTo(ctx, m.id, lockFps);
@@ -225,15 +327,17 @@ public final class AutoRules {
             }
         }
         OverlayPanel.refresh();
-        Log.i(ModeUtil.TAG, "auto: restore after " + from + " -> " + back + "Hz");
-        if (allowToast) toast(ctx, "已恢复 " + back + "Hz");
+        Log.i(ModeUtil.TAG, "auto: restore after " + from + " -> " + backFps + "Hz");
+        if (allowToast) toast(ctx, "已恢复 " + backFps + "Hz");
     }
 
     private static void reset() {
         activePkg = null;
+        activeRuleFps = -1;
         savedFps = -1;
         savedLock = true;
         savedLockFps = -1;
+        lastEnforceAt = 0L;
     }
 
     // ---------------- 工具 ----------------

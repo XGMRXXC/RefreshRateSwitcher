@@ -26,8 +26,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.draw.clip
-import top.yukonga.miuix.kmp.icon.extended.Lock
-import top.yukonga.miuix.kmp.icon.extended.Unlock
+import top.yukonga.miuix.kmp.icon.symbol.Lock
+import top.yukonga.miuix.kmp.icon.symbol.Unlock
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import androidx.compose.foundation.layout.size
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -43,8 +44,7 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.mutableStateOf
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.Modifier
@@ -126,7 +126,7 @@ fun HomeScreen(st: AppState, onOpenOverlay: () -> Unit, inset: PaddingValues = P
             Box(Modifier.fillMaxWidth()) {
                 // 大号水印图标（右下，随卡片裁切）
                 Icon(
-                    imageVector = if (st.lockEnabled) MiuixIcons.Lock else MiuixIcons.Unlock,
+                    imageVector = if (st.lockEnabled) MiuixIcons.Symbol.Lock.toImageVector() else MiuixIcons.Symbol.Unlock.toImageVector(),
                     contentDescription = null,
                     tint = HomeHeroGreenContent.copy(alpha = 0.26f),
                     modifier = Modifier
@@ -360,7 +360,7 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 
-/** 主页「控制屏幕」选择行（仅多屏设备显示）：改用 MIUIX 官方 WindowDropdownPreference。 */
+/** 主页「控制屏幕」选择行（仅多屏设备显示）：使用 OS4 官方 GlassDropdownPreference。 */
 @Composable
 private fun DisplayPickerRow(st: AppState) {
     val ctx = LocalContext.current
@@ -368,14 +368,16 @@ private fun DisplayPickerRow(st: AppState) {
     val labels = st.displays.map { it.label() }
     val selectedIndex = st.displays.indexOfFirst { it.id == st.targetDisplay }.coerceAtLeast(0)
 
-    WindowDropdownPreference(
+    GlassDropdownPreference(
         items = labels,
         selectedIndex = selectedIndex,
         title = "控制屏幕",
+        backdrop = LocalBlurBackdrop.current,
         summary = current?.label() ?: "—",
         showValue = false,
+        renderInRootScaffold = true,
         onSelectedIndexChange = { index ->
-            val d = st.displays.getOrNull(index) ?: return@WindowDropdownPreference
+            val d = st.displays.getOrNull(index) ?: return@GlassDropdownPreference
             SwitchService.setTargetDisplay(ctx, d.id)
             ScreenInfo.invalidate()
             toast(ctx, "已切到 " + d.label())

@@ -1,31 +1,24 @@
 package com.dsh.refreshswitch
 
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.unit.DpOffset
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * MIUIX 的下拉弹层（SuperDropdown / SuperListPopup）需要
- * [LocalNavigationEventDispatcherOwner]，否则会抛
- * "No NavigationEventDispatcher was provided via LocalNavigationEventDispatcherOwner"。
- * MIUIX 页面统一用这个包一层，就能使用 MIUIX 原生的 popup 组件。
+ * MIUIX 的原生弹层 / NavDisplay / GlassSearchOverlay 需要 [LocalNavigationEventDispatcherOwner]。
+ * 在 Activity（androidx.activity 1.13.0+）中已原生提供并接入系统返回键与预测性返回手势，直接复用；
+ * 仅在无宿主场景（如悬浮窗 OverlayPanel）下兜底创建一个独立的 dispatcher。
  */
 @Composable
 fun MiuixPopupHost(content: @Composable () -> Unit) {
-    // 传 null 表示创建根 dispatcher（否则它要求上层已经提供 owner）
-    val owner = rememberNavigationEventDispatcherOwner(parent = null)
-    CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides owner) {
+    val existing = LocalNavigationEventDispatcherOwner.current
+    if (existing != null) {
         content()
+    } else {
+        val owner = rememberNavigationEventDispatcherOwner(parent = null)
+        CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides owner) {
+            content()
+        }
     }
 }
-

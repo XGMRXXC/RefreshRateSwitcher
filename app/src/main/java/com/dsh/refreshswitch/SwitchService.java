@@ -6,14 +6,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.widget.Toast;
 import android.os.Looper;
@@ -64,12 +67,18 @@ public class SwitchService extends Service {
     private static final String KEY_DISPLAY = "target_display";
     private static final String KEY_CAP_FPS = "cap_fps";
 
-    private static final long POLL_MS = 1000L;
+    private static final long POLL_MS = 700L;
     private static final int FPS_TOLERANCE = 1;
     private static final int FPS_TOLERANCE_LOCK = 0;
 
     private Handler handler;
+    private HandlerThread workerThread;
+    private Handler workerHandler;
     private Runnable ticker;
+    private BroadcastReceiver screenReceiver;
+    private BroadcastReceiver daemonReceiver;
+    private volatile boolean running = false;
+    private long lastDaemonCheckAt = 0L;
     private int lastShownFps = Integer.MIN_VALUE;
     private DisplayManager displayManager;
     private DisplayManager.DisplayListener displayListener;
@@ -106,16 +115,16 @@ public class SwitchService extends Service {
         prefs(ctx).edit().putInt(KEY_BOTTOM_BAR, style).apply();
     }
 
-    /** 切换常驻通知：开 → 前台服务；关 → root 守护进程（不占用通知栏）。 */
+    /** 切换常驻通知：开 → 前台服务 + root 免冻结守护；关 → 仅 root 守护进程（不占用通知栏）。 */
     public static void setNotifyEnabled(Context ctx, boolean on) {
         prefs(ctx).edit().putBoolean(KEY_NOTIFY, on).apply();
         if (on) {
-            Daemon.stop();
             start(ctx);
+            Daemon.ensureSynced(ctx);
         } else {
             setEnabled(ctx, true);
             try { ctx.stopService(new Intent(ctx, SwitchService.class)); } catch (Throwable ignored) {}
-            Daemon.start(ctx);
+            Daemon.ensureSynced(ctx);
             // 防锁死：通知与桌面图标不能同时消失，否则用户没有任何入口
             if (isHideIcon(ctx)) {
                 setHideIcon(ctx, false);
@@ -139,13 +148,12 @@ public class SwitchService extends Service {
 
     public static void start(Context ctx) {
         setEnabled(ctx, true);
-        // 关闭常驻通知时完全不启动前台服务，交给 root 守护进程
+        // 同步/拉起免冻结 root 守护（无论常驻通知是否开启，均可保障自动化与锁帧在后台不被 HyperOS 冻结）
+        Daemon.ensureSynced(ctx);
+        // 关闭常驻通知时不启动前台服务
         if (!isNotifyEnabled(ctx)) {
-            if (Daemon.pid() > 0) Daemon.sync(ctx);   // 已在运行：只同步目标，不重启
-            else Daemon.start(ctx);
             return;
         }
-        if (Daemon.pid() > 0) Daemon.stop();
         Intent i = new Intent(ctx, SwitchService.class);
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
@@ -202,6 +210,7 @@ public class SwitchService extends Service {
 
     public static void setCapFps(Context ctx, int fps) {
         prefs(ctx).edit().putInt(KEY_CAP_FPS, fps).apply();
+        Daemon.sync(ctx);
     }
 
     /** 悬浮面板相对屏幕左上角的偏移（竖屏/横屏分别记忆）。 */
@@ -227,6 +236,7 @@ public class SwitchService extends Service {
 
     public static void setTargetDisplay(Context ctx, int id) {
         prefs(ctx).edit().putInt(KEY_DISPLAY, id).apply();
+        Daemon.sync(ctx);
     }
 
     /** 全部 toast 提示的总开关（默认开）。 */
@@ -234,6 +244,7 @@ public class SwitchService extends Service {
 
     public static void setToastEnabled(Context ctx, boolean on) {
         prefs(ctx).edit().putBoolean(KEY_TOAST, on).apply();
+        Daemon.sync(ctx);
     }
 
     static SharedPreferences prefs(Context ctx) {
@@ -282,6 +293,10 @@ public class SwitchService extends Service {
     public void onCreate() {
         super.onCreate();
         handler = new Handler(Looper.getMainLooper());
+        workerThread = new HandlerThread("RefreshSwitchWorker");
+        workerThread.start();
+        workerHandler = new Handler(workerThread.getLooper());
+        running = true;
 
         // 通知已关闭：本实例不承担前台服务，直接交给 root 守护进程
         if (!isNotifyEnabled(this)) {
@@ -302,12 +317,11 @@ public class SwitchService extends Service {
         createChannel();
         startForeground(NOTIF_ID, buildNotification());
         registerDisplayListener();
+        registerScreenReceiver();
+        registerDaemonReceiver();
         scheduleTicker();
         RestartJobService.schedule(this);
 
-        // 尝试用 root 自我授予悬浮窗权限，让通知点击可直接弹悬浮窗
-        if (!OverlayPanel.canShow(this) && ModeUtil.hasRoot()) {
-        }
         // 首次运行：把当前刷新率作为锁定目标，实现"一直设定"
         if (isLockEnabled(this) && lockedFps(this) <= 0) {
             int cur = ModeUtil.currentFps(this);
@@ -316,7 +330,13 @@ public class SwitchService extends Service {
                 Log.i(ModeUtil.TAG, "adopt current fps as lock target: " + cur);
             }
         }
-        handler.postDelayed(this::enforceLock, 500);
+        workerHandler.postDelayed(() -> {
+            try { Daemon.ensureSyncedBlocking(SwitchService.this); } catch (Throwable ignored) {}
+            if (!ModeUtil.hasRoot() || !Daemon.shouldRun(SwitchService.this)) {
+                try { AutoRules.tick(SwitchService.this, true); } catch (Throwable ignored) {}
+                try { enforceLock(); } catch (Throwable ignored) {}
+            }
+        }, 300);
 
         // 恢复桌面图标可见性设置（防止组件状态被系统重置）
         applyLauncherIcon(this, isHideIcon(this));
@@ -346,6 +366,7 @@ public class SwitchService extends Service {
             stoppedByUser = true;
             setLockEnabled(this, false);
             setEnabled(this, false);
+            Daemon.stop();
             RestartJobService.cancel(this);
             cancelNotification();
             stopSelf();
@@ -357,42 +378,73 @@ public class SwitchService extends Service {
         if (ACTION_SHOW_PANEL.equals(action)) {
             Haptics.click(this);
             showPanel();
+        } else if (Daemon.ACTION_DAEMON_EVENT.equals(action)) {
+            String msg = intent.getStringExtra(Daemon.EXTRA_MSG);
+            if (msg != null && !msg.isEmpty() && isToastEnabled(this)) {
+                handler.post(() -> {
+                    try { Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show(); }
+                    catch (Throwable ignored) {}
+                });
+            }
+            ModeUtil.invalidateFpsCache();
         } else if (ACTION_QUICK.equals(action) && intent.hasExtra(EXTRA_MODE_ID)) {
             Haptics.tick(this);
-            int id = intent.getIntExtra(EXTRA_MODE_ID, -1);
-            if (id >= 0) {
-                ModeUtil.Mode m = ModeUtil.findById(ModeUtil.listModes(this), id);
-                if (m != null) lockTo(this, id, m.fpsInt());
-                else ModeUtil.applyMode(this, id);
-                OverlayPanel.refresh();
+            final int id = intent.getIntExtra(EXTRA_MODE_ID, -1);
+            if (id >= 0 && workerHandler != null) {
+                workerHandler.post(() -> {
+                    ModeUtil.Mode m = ModeUtil.findById(ModeUtil.listModes(this), id);
+                    if (m != null) lockTo(this, id, m.fpsInt());
+                    else ModeUtil.applyMode(this, id);
+                    OverlayPanel.refresh();
+                    notifyNow(true);
+                });
             }
         } else if (ACTION_TOGGLE_LOCK.equals(action)) {
             Haptics.click(this);
-            if (isLockEnabled(this)) {
-                unlock(this);
-            } else {
-                int fps = ModeUtil.currentFps(this);
-                ModeUtil.Mode m = ModeUtil.findByFps(this, fps, FPS_TOLERANCE);
-                if (m != null) lockTo(this, m.id, m.fpsInt());
-                else setLockEnabled(this, true);
+            if (workerHandler != null) {
+                workerHandler.post(() -> {
+                    if (isLockEnabled(this)) {
+                        unlock(this);
+                    } else {
+                        int fps = ModeUtil.currentFps(this);
+                        ModeUtil.Mode m = ModeUtil.findByFps(this, fps, FPS_TOLERANCE);
+                        if (m != null) lockTo(this, m.id, m.fpsInt());
+                        else setLockEnabled(this, true);
+                    }
+                    OverlayPanel.refresh();
+                    notifyNow(true);
+                });
             }
-            OverlayPanel.refresh();
         }
 
-        notifyNow(true);
+        if (workerHandler != null) {
+            workerHandler.post(() -> notifyNow(true));
+        } else {
+            notifyNow(true);
+        }
         return START_STICKY;
     }
 
-    /** 通知点击：优先悬浮窗，不可用则降级为对话框 Activity（不跳主页面）。 */
+    /** 通知点击：异步收起通知栏后再在主线程弹出悬浮窗，避免阻塞主线程或被通知栏收起手势秒关。 */
     private void showPanel() {
-        // 通知栏窗口层级高于应用悬浮窗，若不收起会挡住「点空白处关闭」的点击
-        if (ModeUtil.hasRoot()) ModeUtil.suOut("cmd statusbar collapse");
-        if (OverlayPanel.show(this)) return;
-        if (ModeUtil.hasRoot()) {
-            if (OverlayPanel.show(this)) return;
-        }
-        // 悬浮窗不可用（未授权）时只提示；不再回退到独立 Activity 面板，避免出现第二套面板
-        Toast.makeText(this, "需要悬浮窗权限", Toast.LENGTH_SHORT).show();
+        Runnable collapseTask = () -> {
+            try {
+                if (ModeUtil.hasRoot()) {
+                    ModeUtil.suOut("cmd statusbar collapse");
+                    if (!OverlayPanel.canShow(this)) ModeUtil.grantOverlay();
+                }
+            } catch (Throwable ignored) {}
+        };
+        if (workerHandler != null) workerHandler.post(collapseTask);
+        else new Thread(collapseTask, "collapse-sb").start();
+
+        handler.postDelayed(() -> {
+            boolean ok = OverlayPanel.show(this);
+            Log.i(ModeUtil.TAG, "showPanel -> " + ok);
+            if (!ok) {
+                Toast.makeText(this, "需要悬浮窗权限", Toast.LENGTH_SHORT).show();
+            }
+        }, 160);
     }
 
     /** App 被从最近任务划掉时：安排一次快速重启（配合自启动权限）。 */
@@ -407,11 +459,25 @@ public class SwitchService extends Service {
 
     @Override
     public void onDestroy() {
-        if (handler != null && ticker != null) handler.removeCallbacks(ticker);
+        running = false;
+        if (workerHandler != null && ticker != null) workerHandler.removeCallbacks(ticker);
+        if (screenReceiver != null) {
+            try { unregisterReceiver(screenReceiver); } catch (Throwable ignored) {}
+            screenReceiver = null;
+        }
+        if (daemonReceiver != null) {
+            try { unregisterReceiver(daemonReceiver); } catch (Throwable ignored) {}
+            daemonReceiver = null;
+        }
         if (displayManager != null && displayListener != null) {
             try { displayManager.unregisterDisplayListener(displayListener); } catch (Throwable ignored) {}
         }
-        OverlayPanel.hide();
+        if (workerThread != null) {
+            try { workerThread.quitSafely(); } catch (Throwable ignored) {}
+            workerThread = null;
+            workerHandler = null;
+        }
+        OverlayPanel.finishHide();
         if (daemonMode || !isNotifyEnabled(this)) {
             // 通知模式已关闭：撤掉通知，确保 root 守护在跑，不做前台服务自救
             cancelNotification();
@@ -496,36 +562,120 @@ public class SwitchService extends Service {
                 @Override public void onDisplayRemoved(int displayId) {}
                 @Override public void onDisplayChanged(int displayId) {
                     if (displayId != Display.DEFAULT_DISPLAY) return;
-                    if (enforceLock()) notifyNow(true);
-                    else OverlayPanel.refresh();
+                    if (ModeUtil.hasRoot() && Daemon.shouldRun(SwitchService.this)) {
+                        try { notifyNow(false); } catch (Throwable ignored) {}
+                        return;
+                    }
+                    try { AutoRules.tick(SwitchService.this, true); } catch (Throwable ignored) {}
+                    try {
+                        if (enforceLock()) notifyNow(true);
+                        else OverlayPanel.refresh();
+                    } catch (Throwable ignored) {}
                 }
             };
-            displayManager.registerDisplayListener(displayListener, handler);
+            displayManager.registerDisplayListener(displayListener, workerHandler != null ? workerHandler : handler);
         } catch (Throwable t) {
             Log.e(ModeUtil.TAG, "registerDisplayListener failed", t);
+        }
+    }
+
+    private void registerScreenReceiver() {
+        try {
+            screenReceiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    if (!running || workerHandler == null) return;
+                    workerHandler.postDelayed(() -> {
+                        if (ModeUtil.hasRoot() && Daemon.shouldRun(SwitchService.this)) {
+                            try { Daemon.ensureSyncedBlocking(SwitchService.this); } catch (Throwable ignored) {}
+                            try { notifyNow(false); } catch (Throwable ignored) {}
+                            return;
+                        }
+                        try { AutoRules.tick(SwitchService.this, true); } catch (Throwable ignored) {}
+                        try { enforceLock(); } catch (Throwable ignored) {}
+                        try { notifyNow(false); } catch (Throwable ignored) {}
+                    }, 300);
+                }
+            };
+            IntentFilter f = new IntentFilter();
+            f.addAction(Intent.ACTION_SCREEN_ON);
+            f.addAction(Intent.ACTION_USER_PRESENT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenReceiver, f);
+            }
+        } catch (Throwable t) {
+            Log.e(ModeUtil.TAG, "registerScreenReceiver failed", t);
+        }
+    }
+
+    private void registerDaemonReceiver() {
+        try {
+            daemonReceiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    if (intent == null) return;
+                    String msg = intent.getStringExtra(Daemon.EXTRA_MSG);
+                    if (msg != null && !msg.isEmpty() && isToastEnabled(SwitchService.this)) {
+                        try {
+                            Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+                        } catch (Throwable ignored) {}
+                    }
+                    ModeUtil.invalidateFpsCache();
+                    if (workerHandler != null) {
+                        workerHandler.post(() -> notifyNow(true));
+                    }
+                }
+            };
+            IntentFilter f = new IntentFilter(Daemon.ACTION_DAEMON_EVENT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(daemonReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(daemonReceiver, f);
+            }
+        } catch (Throwable t) {
+            Log.e(ModeUtil.TAG, "registerDaemonReceiver failed", t);
         }
     }
 
     private void scheduleTicker() {
         ticker = new Runnable() {
             @Override public void run() {
-                try { AutoRules.tick(SwitchService.this, true); } catch (Throwable t) { Log.e(ModeUtil.TAG, "auto tick failed", t); }
-                // LTPO 屏幕不支持锁定刷新率：检测到就自动解除，避免留下无效的锁定状态
+                if (!running) return;
                 try {
-                    if (ScreenInfo.read(SwitchService.this).isLtpo() && SwitchService.isLockEnabled(SwitchService.this)) {
-                        Log.i(ModeUtil.TAG, "LTPO detected -> auto unlock");
-                        SwitchService.unlock(SwitchService.this);
+                    boolean handledByDaemon = false;
+                    if (ModeUtil.hasRoot() && Daemon.shouldRun(SwitchService.this)) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastDaemonCheckAt >= 10_000L) {
+                            lastDaemonCheckAt = now;
+                            if (!Daemon.isRunningSync()) {
+                                Daemon.start(SwitchService.this);
+                            }
+                        }
+                        handledByDaemon = true;
                     }
-                } catch (Throwable t) {
-                    Log.e(ModeUtil.TAG, "ltpo auto unlock failed", t);
+                    if (!handledByDaemon) {
+                        try { AutoRules.tick(SwitchService.this, true); } catch (Throwable t) { Log.e(ModeUtil.TAG, "auto tick failed", t); }
+                        // LTPO 屏幕不支持锁定刷新率：检测到就自动解除，避免留下无效的锁定状态
+                        try {
+                            if (ScreenInfo.read(SwitchService.this).isLtpo() && SwitchService.isLockEnabled(SwitchService.this)) {
+                                Log.i(ModeUtil.TAG, "LTPO detected -> auto unlock");
+                                SwitchService.unlock(SwitchService.this);
+                            }
+                        } catch (Throwable t) {
+                            Log.e(ModeUtil.TAG, "ltpo auto unlock failed", t);
+                        }
+                        try { enforceLock(); } catch (Throwable t) { Log.e(ModeUtil.TAG, "enforceLock failed", t); }
+                    }
+                    try { notifyNow(false); } catch (Throwable t) { Log.e(ModeUtil.TAG, "notifyNow failed", t); }
+                    if (OverlayPanel.isShowing()) OverlayPanel.refresh();
+                } finally {
+                    if (running && workerHandler != null) {
+                        workerHandler.postDelayed(this, POLL_MS);
+                    }
                 }
-                enforceLock();
-                notifyNow(false);
-                if (OverlayPanel.isShowing()) OverlayPanel.refresh();
-                handler.postDelayed(this, POLL_MS);
             }
         };
-        handler.postDelayed(ticker, POLL_MS);
+        if (workerHandler != null) workerHandler.postDelayed(ticker, POLL_MS);
     }
 
     private void notifyNow(boolean force) {
@@ -557,7 +707,9 @@ public class SwitchService extends Service {
         if (modeId >= 0) i.putExtra(EXTRA_MODE_ID, modeId);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        return PendingIntent.getService(this, req, i, flags);
+        return (Build.VERSION.SDK_INT >= 26)
+                ? PendingIntent.getForegroundService(this, req, i, flags)
+                : PendingIntent.getService(this, req, i, flags);
     }
 
     @SuppressWarnings("deprecation")

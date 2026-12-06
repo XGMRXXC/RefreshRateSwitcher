@@ -1,51 +1,73 @@
 package com.dsh.refreshswitch
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
-import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.BlurColors
+import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.ProgressiveBlur
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
-import top.yukonga.miuix.kmp.shader.isRenderEffectSupported
-import top.yukonga.miuix.kmp.shader.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.material.isRenderEffectSupported
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 顶栏 / 底栏毛玻璃（与 KernelSU 的 BlurExt.kt 完全同款实现，全部使用 MIUIX 官方 API）：
- *   - rememberLayerBackdrop 记录底层内容
- *   - textureBlur(blurRadius = 25f) 对记录的层做实时模糊
- *   - BlurColors / BlendColorEntry 叠加一层半透明 surface 让文字保持可读
- * 设备不支持 RenderEffect 时自动退化为不模糊。
+ * 顶栏 / 底栏 / OS4 玻璃材质采样源（MIUIX 0.9.5+ 官方单通道 LayerBackdrop）：
+ *   - rememberLayerBackdrop(backgroundColor = surface) 一次记录背景与内容
+ *   - 设备不支持 RuntimeShader / RenderEffect 时自动退化为 null（纯色回退）
  */
 @Composable
 fun rememberBlurBackdrop(enableBlur: Boolean): LayerBackdrop? {
-    // 官方 blur.md：blur / blendColors / textureBlur 路径必须用 isRuntimeShaderSupported() 门控（API 33+）
     if (!enableBlur || !isRuntimeShaderSupported() || !isRenderEffectSupported()) return null
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    return rememberLayerBackdrop {
-        drawRect(surfaceColor)
-        drawContent()
+    return rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
+}
+
+/**
+ * 状态栏沉浸：把栏内内容压到状态栏下面。
+ * inset 的 padding 加在模糊节点外面，避免把内容挤出采样区。
+ */
+@Composable
+fun ImmersiveTopInset(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)) { content() }
+}
+
+/**
+ * 沉浸式栏容器：模糊层用 matchParentSize 铺满「状态栏 + 栏体」，
+ * 内容层单独吃 statusBars inset。
+ */
+@Composable
+fun ImmersiveBar(
+    blurModifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.matchParentSize().then(blurModifier))
+        ImmersiveTopInset { content() }
     }
 }
 
@@ -56,8 +78,8 @@ fun BlurredBar(
     blurActive: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier = if (blurActive && backdrop != null) {
+    ImmersiveBar(
+        blurModifier = if (blurActive && backdrop != null) {
             Modifier.textureBlur(
                 backdrop = backdrop,
                 shape = RectangleShape,
@@ -71,12 +93,44 @@ fun BlurredBar(
         } else {
             Modifier
         },
+    ) { content() }
+}
+
+/**
+ * 顶栏「渐隐」毛玻璃（标准底栏样式使用）：MIUIX 官方 progressiveTextureBlur + ProgressiveBlur.Top。
+ */
+@Composable
+fun ProgressiveBlurredBar(
+    backdrop: LayerBackdrop?,
+    blurRadius: Float = 25f,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = if (backdrop != null) {
+            Modifier.progressiveTextureBlur(
+                backdrop = backdrop,
+                shape = RectangleShape,
+                blurRadius = blurRadius,
+                gradient = ProgressiveBlur.Top.copy(
+                    startFraction = 0f,
+                    endFraction = 1f,
+                    curve = 2f,
+                ),
+                colors = BlurDefaults.blurColors(
+                    blendColors = listOf(
+                        BlendColorEntry(color = MiuixTheme.colorScheme.surface.copy(0.8f)),
+                    ),
+                ),
+            )
+        } else {
+            Modifier
+        },
     ) {
-        content()
+        ImmersiveTopInset { content() }
     }
 }
 
-/** 修饰符版：直接把毛玻璃效果挂到任何接受 modifier 的官方组件上（如 TopAppBar / NavigationBar）。 */
+/** 修饰符版：把毛玻璃效果挂到标准 NavigationBar / NavigationRail 上。 */
 @Composable
 fun Modifier.barBlur(backdrop: LayerBackdrop?): Modifier =
     if (backdrop != null) {
@@ -91,19 +145,16 @@ fun Modifier.barBlur(backdrop: LayerBackdrop?): Modifier =
             ),
         )
     } else this
-/** 内容层：把滚动内容作为毛玻璃的取样源（backdrop 为 null 时原样返回）。 */
+
+/** 内容层：把滚动内容作为毛玻璃/OS4 玻璃材质的取样源（backdrop 为 null 时原样返回）。 */
 @Composable
 fun Modifier.contentBlur(backdrop: LayerBackdrop?): Modifier =
     if (backdrop != null) this.layerBackdrop(backdrop) else this
+
 /** 当前页面的毛玻璃采样源（由外壳提供；为 null 表示模糊关闭或设备不支持）。 */
 val LocalBlurBackdrop = compositionLocalOf<LayerBackdrop?> { null }
-/**
- * 模糊预览卡 —— **完全照 MIUIX 官方 demo（example/…/component/BlurSection.kt）的可用形态**：
- * 一个**固定尺寸**的父容器里放两个 **matchParentSize 的兄弟层**：
- *   ① 背景层：`layerBackdrop(backdrop)` 记录要模糊的内容；
- *   ② 模糊层：`textureBlur(backdrop = …, colors = BlurDefaults.blurColors(…))` 盖在它上面。
- * 两层尺寸与位置完全一致 → 采样不会错位（这是官方示例里唯一被验证可用的结构）。
- */
+
+/** 主题设置页中的模糊预览卡（MIUIX 官方 BlurSection 结构）。 */
 @Composable
 fun MiuixBlurPreviewCard() {
     val backdrop = rememberLayerBackdrop()
@@ -122,7 +173,6 @@ fun MiuixBlurPreviewCard() {
                     .fillMaxWidth()
                     .height(160.dp),
             ) {
-                // ① 背景层（被 layerBackdrop 记录）
                 Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {
                     Box(
                         Modifier
@@ -144,7 +194,6 @@ fun MiuixBlurPreviewCard() {
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
-                // ② 模糊层（与背景层同尺寸同位置的兄弟节点）
                 Box(
                     Modifier
                         .matchParentSize()

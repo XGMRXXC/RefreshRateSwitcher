@@ -21,13 +21,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
@@ -153,10 +158,12 @@ fun SettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}, inset: PaddingVal
             )
             BasicComponent(
                 title = "守护状态",
-                summary = if (st.notifyEnabled) {
+                summary = if (st.notifyEnabled && st.daemonPid > 0) {
+                    "通知栏常驻 · root 免冻结守护运行中（PID ${st.daemonPid}）"
+                } else if (st.notifyEnabled) {
                     "通知栏常驻 · 前台服务运行中"
                 } else if (st.daemonPid > 0) {
-                    "root 守护运行中 · PID ${st.daemonPid} · 锁定不依赖本应用进程"
+                    "root 免冻结守护运行中 · PID ${st.daemonPid} · 不依赖本应用进程"
                 } else {
                     "root 守护未运行（需 root 权限，可点下方「重启常驻服务」）"
                 },
@@ -235,7 +242,7 @@ fun SettingsScreen(st: AppState, onOpenTheme: () -> Unit = {}, inset: PaddingVal
         // ---------------- 关于 ----------------
         SmallTitle("关于")
         Card(cornerRadius = t.cardRadius) {
-            BasicComponent(title = "版本", summary = "4.2.1.9")
+            BasicComponent(title = "版本", summary = "4.2.3")
             BasicComponent(
                 title = "root",
                 summary = when {
@@ -385,71 +392,111 @@ fun MiuixThemeSettingsScreen(st: AppState, onBack: () -> Unit) {
         scope.launch { withContext(Dispatchers.IO) { st.refresh() } }
     }
 
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop(st.blurEnabled)
+    val floating = st.bottomBarStyle == BarStyle.FLOATING
+
     top.yukonga.miuix.kmp.basic.Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MiuixTheme.colorScheme.surface),
         topBar = {
-            top.yukonga.miuix.kmp.basic.TopAppBar(
-                title = "主题设置",
-                navigationIcon = {
-                    top.yukonga.miuix.kmp.basic.IconButton(
-                        onClick = { Haptics.click(view); onBack() },
-                        cornerRadius = 20.dp,
-                        minWidth = 40.dp,
-                        minHeight = 40.dp,
-                    ) {
-                        Icon(
-                            imageVector = MiuixIcons.Basic.ArrowRight,
-                            contentDescription = "返回",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(22.dp).rotate(180f),
-                        )
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-
-            .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp),
-        ) {
-
-        Spacer(Modifier.height(4.dp))
-            SmallTitle("主题")
-            Card(cornerRadius = t.cardRadius) {
-                Column(Modifier.clip(RoundedCornerShape(t.cardRadius))) {
-                    MiuixPickerRow(
-                        title = "界面风格",
-                        value = style.label,
-                        options = UiStyle.entries.map { it.label },
-                        selectedIndex = style.id,
-                    ) { index ->
-                        SwitchService.setUiStyle(ctx, index)
-                        (ctx as? android.app.Activity)?.recreate()
-                    }
-                    MiuixPickerRow(
-                        title = "底栏样式",
-                        value = BarStyle.labels.getOrElse(st.bottomBarStyle) { BarStyle.labels[0] },
-                        options = BarStyle.labels,
-                        selectedIndex = st.bottomBarStyle,
-                    ) { index ->
-                        SwitchService.setBottomBarStyle(ctx, index)
-                        asyncRefresh()
-                    }
-                    SuperSwitch(
-                        title = "模糊",
-                        summary = if (st.blurEnabled) "已开启：顶栏、底栏、侧栏采样内容实时虚化" else "启用顶栏和底栏的模糊效果",
-                        checked = st.blurEnabled,
-                        onCheckedChange = {
-                            SwitchService.setBlur(ctx, it)
-                            asyncRefresh()
+            if (floating) {
+                GlassTopAppBar(
+                    title = "主题设置",
+                    backdrop = backdrop,
+                    progressiveBlur = st.blurEnabled,
+                    scrollBehavior = scrollBehavior,
+                    navigationIcon = {
+                        GlassIconButton(
+                            onClick = { Haptics.click(view); onBack() },
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                                contentDescription = "返回",
+                                tint = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    },
+                )
+            } else {
+                ProgressiveBlurredBar(backdrop) {
+                    top.yukonga.miuix.kmp.basic.TopAppBar(
+                        title = "主题设置",
+                        scrollBehavior = scrollBehavior,
+                        color = if (backdrop != null) Color.Transparent else MiuixTheme.colorScheme.surface,
+                        navigationIcon = {
+                            top.yukonga.miuix.kmp.basic.IconButton(
+                                onClick = { Haptics.click(view); onBack() },
+                                cornerRadius = 20.dp,
+                                minWidth = 40.dp,
+                                minHeight = 40.dp,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                                    contentDescription = "返回",
+                                    tint = MiuixTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         },
                     )
                 }
             }
-            Spacer(Modifier.height(96.dp))
+        },
+    ) { innerPadding ->
+        CompositionLocalProvider(LocalBlurBackdrop provides backdrop) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .contentBlur(backdrop)
+                    .nestedScroll(scrollBehavior.nestedScrollConnection)
+                    .padding(horizontal = 12.dp),
+                contentPadding = innerPadding,
+            ) {
+                item {
+                    Column(Modifier.fillMaxWidth()) {
+
+                        Spacer(Modifier.height(4.dp))
+                        SmallTitle("主题")
+                        Card(cornerRadius = t.cardRadius) {
+                            Column(Modifier.clip(RoundedCornerShape(t.cardRadius))) {
+                                MiuixPickerRow(
+                                    title = "界面风格",
+                                    value = style.label,
+                                    options = UiStyle.entries.map { it.label },
+                                    selectedIndex = style.id,
+                                ) { index ->
+                                    SwitchService.setUiStyle(ctx, index)
+                                    (ctx as? android.app.Activity)?.recreate()
+                                }
+                                MiuixPickerRow(
+                                    title = "底栏样式",
+                                    value = BarStyle.labels.getOrElse(st.bottomBarStyle) { BarStyle.labels[0] },
+                                    options = BarStyle.labels,
+                                    selectedIndex = st.bottomBarStyle,
+                                ) { index ->
+                                    SwitchService.setBottomBarStyle(ctx, index)
+                                    asyncRefresh()
+                                }
+                                SuperSwitch(
+                                    title = "模糊",
+                                    summary = if (st.blurEnabled) "已开启：顶栏、底栏、侧栏采样内容实时虚化" else "启用顶栏和底栏的模糊效果",
+                                    checked = st.blurEnabled,
+                                    onCheckedChange = {
+                                        SwitchService.setBlur(ctx, it)
+                                        asyncRefresh()
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(96.dp))
+                    }
+                }
+            }
         }
     }
 }
+

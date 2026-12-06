@@ -1,28 +1,30 @@
 package com.dsh.refreshswitch
 
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -34,171 +36,232 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.theme.ColorSchemeMode
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.ThemeController
-import kotlin.math.min
 
 /**
- * 悬浮窗面板（MIUIX Compose 版）：
- * 全屏透明窗口 + 居中卡片，**不压暗背景**；点卡片外任意空白处关闭。
+ * 悬浮面板（OS4 柔光玻璃重构版）：
+ *
+ * - 使用带真正 [Window] 的 `TYPE_APPLICATION_OVERLAY` Dialog，启用 Android 12+ 官方
+ *   `window.setBackgroundBlurRadius(px)`（绝不使用会整屏虚化的 `FLAG_BLUR_BEHIND`）：
+ *   由 SurfaceFlinger 硬件合成器按 24dp 圆角实时采样并模糊面板背后任意应用/视频内容，
+ *   全帧率、高采样率、零截图延迟、无四角黑影裁切。
+ * - `FLAG_WATCH_OUTSIDE_TOUCH` + `ACTION_OUTSIDE` → 点面板外任意位置即播退场动画并关闭。
  */
 object OverlayPanel {
 
-    @Volatile private var wm: WindowManager? = null
-    @Volatile private var hostView: View? = null
+    /** 卡片宽度（dp）——与旧版保持一致的紧凑尺寸。 */
+    private const val CARD_WIDTH_DP = 300f
+
+    /** 面板圆角（dp）——窗口模糊裁剪圆角与 Compose 玻璃卡片圆角严格一致。 */
+    internal const val CARD_RADIUS_DP = 24f
+
+    /** SurfaceFlinger 硬件实时背景模糊半径（dp，换算 px 后传给 setBackgroundBlurRadius）。 */
+    private const val BLUR_RADIUS_DP = 36f
+
+    @Volatile private var dialog: Dialog? = null
     @Volatile private var owner: OverlayOwner? = null
-    /** 由 Compose 拖动调用：把面板偏移同步成窗口位置（窗口只有面板大小 → 模糊只盖面板区域） */
-    @Volatile private var moveTo: ((Int, Int) -> Unit)? = null
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var lastWm: WindowManager? = null
+    @Volatile private var shownAtMs: Long = 0L
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val finishHideRunnable = Runnable { finishHide() }
 
     /** 退出动画进行中：Compose 侧据此播放淡出。 */
-    internal val dismissingState = androidx.compose.runtime.mutableStateOf(false)
+    internal val dismissingState = mutableStateOf(false)
+
+    /** 面板已就绪（实时硬件模糊无需等待截图，直接就绪播放入场动画）。 */
+    internal val revealedState = mutableStateOf(false)
+
+    /** 本次展示是否启用了实时硬件模糊。 */
+    internal val liveBlurState = mutableStateOf(false)
 
     @JvmStatic
     fun canShow(ctx: Context): Boolean = Settings.canDrawOverlays(ctx)
 
     @JvmStatic
-    fun isShowing(): Boolean = hostView != null
-
-    /** Compose 拖动时调用：同步窗口位置 */
-    internal fun syncMove(x: Int, y: Int) { moveTo?.invoke(x, y) }
+    fun isShowing(): Boolean {
+        val d = dialog ?: return false
+        val decor = d.window?.decorView
+        return d.isShowing && decor != null && decor.isAttachedToWindow && decor.visibility == View.VISIBLE
+    }
 
     @JvmStatic
     fun show(ctx: Context): Boolean {
-
-        if (hostView != null) return true
+        handler.removeCallbacks(finishHideRunnable)
+        val existing = dialog
+        if (existing != null) {
+            val decor = existing.window?.decorView
+            val genuinelyVisible = existing.isShowing &&
+                !dismissingState.value &&
+                decor != null &&
+                decor.isAttachedToWindow &&
+                decor.visibility == View.VISIBLE
+            if (genuinelyVisible) {
+                // 面板已在屏幕上正常显示：刷新防误触窗口时间，避免通知栏收起瞬间的 ACTION_OUTSIDE 将其关闭
+                shownAtMs = SystemClock.uptimeMillis()
+                return true
+            }
+            // 残留的隐藏/退场中窗口（例如系统置为 GONE）：彻底销毁后重建
+            finishHide()
+        }
         if (!canShow(ctx)) return false
         dismissingState.value = false
+        revealedState.value = false
         return try {
-            val w = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val themedCtx = ContextThemeWrapper(ctx.applicationContext, R.style.OverlayGlassDialog)
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val dm = ctx.resources.displayMetrics
+            val density = dm.density
+            val screenW = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.width() else dm.widthPixels
+            val cardW = minOf((screenW * 0.86f).toInt(), (CARD_WIDTH_DP * density).toInt())
+            val radiusPx = CARD_RADIUS_DP * density
+
+            val crossBlurSupported = Build.VERSION.SDK_INT >= 31 && wm.isCrossWindowBlurEnabled
+            val blurEnabled = SwitchService.isBlur(ctx) && crossBlurSupported
+            liveBlurState.value = blurEnabled
+
             val o = OverlayOwner()
-            val cv = ComposeView(ctx).apply {
+            val dlg = object : Dialog(themedCtx, R.style.OverlayGlassDialog) {
+                override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                    if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                        // 刚弹出 350ms 内忽略 ACTION_OUTSIDE，防止点击通知收起通知栏时的残留抬手事件把面板秒关
+                        if (SystemClock.uptimeMillis() - shownAtMs >= 350L) {
+                            OverlayPanel.hide()
+                        }
+                        return true
+                    }
+                    return super.dispatchTouchEvent(ev)
+                }
+
+                override fun onTouchEvent(event: MotionEvent): Boolean {
+                    if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                        if (SystemClock.uptimeMillis() - shownAtMs >= 350L) {
+                            OverlayPanel.hide()
+                        }
+                        return true
+                    }
+                    return super.onTouchEvent(event)
+                }
+            }
+            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+            // 由上方 dispatchTouchEvent 统一处理带防误触保护的外部点击，避免 Dialog 底层绕过 finishHide 直接 cancel
+            dlg.setCanceledOnTouchOutside(false)
+            dlg.setOnCancelListener { OverlayPanel.hide() }
+            dlg.setOnDismissListener {
+                if (dialog === dlg) finishHide()
+            }
+
+            val win = dlg.window ?: return false
+            win.setType(
+                if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else WindowManager.LayoutParams.TYPE_PHONE,
+            )
+            // 绝不设置 FLAG_BLUR_BEHIND / FLAG_DIM_BEHIND：只模糊窗口自身圆角区域，不模糊/不压暗外部屏幕
+            win.clearFlags(
+                WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                    or WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+            )
+            win.addFlags(
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                    or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            )
+            win.setFormat(PixelFormat.TRANSLUCENT)
+            win.setGravity(Gravity.CENTER)
+            win.setElevation(0f)
+            win.setWindowAnimations(R.style.OverlayGlassAnimation)
+
+            // 先访问 decorView 触发 PhoneWindow.installDecor()，再设置圆角背景与实时背景模糊
+            win.decorView.apply {
                 setViewTreeLifecycleOwner(o)
                 setViewTreeViewModelStoreOwner(o)
                 setViewTreeSavedStateRegistryOwner(o)
-                setContent {
-                    // 长按拖动 + 位置记忆（竖屏/横屏分开记忆，两种 UI 共用同一份）
-                    val dragView = androidx.compose.ui.platform.LocalView.current
-                    val landscape = ctx.resources.configuration.orientation ==
-                        android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                    val density = androidx.compose.ui.platform.LocalDensity.current
-                    val dragOffsetState = androidx.compose.runtime.remember {
-                        val p = SwitchService.getPanelOffsetPx(ctx, landscape)
-                        androidx.compose.runtime.mutableStateOf(
-                            androidx.compose.ui.unit.IntOffset(p[0], p[1]),
-                        )
-                    }
-                    androidx.compose.foundation.layout.Box(
-                        androidx.compose.ui.Modifier
-                            // 窗口位置负责偏移（窗口只有面板大小），Compose 内不再 offset
-                            .pointerInput(Unit) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        // 进入可拖动状态：震动反馈
-                                        Haptics.click(dragView)
-                                    },
-                                    onDrag = { _, delta ->
-                                        dragOffsetState.value = androidx.compose.ui.unit.IntOffset(
-                                            dragOffsetState.value.x + delta.x.toInt(),
-                                            dragOffsetState.value.y + delta.y.toInt(),
-                                        )
-                                        // 实时把面板偏移同步成窗口位置 → 模糊范围跟着面板走
-                                        OverlayPanel.syncMove(dragOffsetState.value.x, dragOffsetState.value.y)
-                                    },
-                                    onDragEnd = {
-                                        SwitchService.setPanelOffsetPx(ctx, landscape, dragOffsetState.value.x, dragOffsetState.value.y)
-                                    },
-                                    onDragCancel = {
-                                        SwitchService.setPanelOffsetPx(ctx, landscape, dragOffsetState.value.x, dragOffsetState.value.y)
-                                    },
-                                )
-                            },
-                    ) {
-                    when (UiStyle.of(SwitchService.getUiStyle(ctx))) {
-                        UiStyle.MIUIX -> AppTheme {
-                            PanelRoot(
-                                onClose = { hide() },
-                                onOpenApp = {
-                                    SwitchService.openApp(ctx)
-                                    hide()
-                                },
-                                onResetPosition = {
-                                    dragOffsetState.value = androidx.compose.ui.unit.IntOffset.Zero
-                                    SwitchService.setPanelOffsetPx(ctx, landscape, 0, 0)
-                                },
-                            )
-                        }
-                        UiStyle.M3E -> M3eTheme {
-                            M3ePanelRoot(
-                                onClose = { hide() },
-                                onOpenApp = {
-                                    SwitchService.openApp(ctx)
-                                    hide()
-                                },
-                                onResetPosition = {
-                                    dragOffsetState.value = androidx.compose.ui.unit.IntOffset.Zero
-                                    SwitchService.setPanelOffsetPx(ctx, landscape, 0, 0)
-                                },
-                            )
-                        }
-                    }
-                    }
-                }
+                clipToOutline = true
             }
-            // 窗口只占面板大小：这样 FLAG_BLUR_BEHIND 只模糊面板背后的区域（不是全屏）
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                else WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                    or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-                PixelFormat.TRANSLUCENT,
-            )
-            lp.gravity = Gravity.TOP or Gravity.START
-            // 「高级材质」：模糊开关打开时，让系统实时模糊窗口后方的屏幕内容（Android 12+ 官方 API）
-            // FLAG_BLUR_BEHIND + setBlurBehindRadius：由系统采样窗口背后的内容并高斯模糊，能透出下层应用
-            if (Build.VERSION.SDK_INT >= 31 && SwitchService.isBlur(ctx)) {
-                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                val density = ctx.resources.displayMetrics.density
-                lp.setBlurBehindRadius((48 * density).toInt())
+
+            // 窗口圆角背景：SurfaceFlinger 的 setBackgroundBlurRadius 按此 GradientDrawable 的圆角精确裁剪模糊区
+            val bgDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radiusPx
+                setColor(Color.TRANSPARENT)
+            }
+            win.setBackgroundDrawable(bgDrawable)
+            if (Build.VERSION.SDK_INT >= 31) {
+                win.setBackgroundBlurRadius(if (blurEnabled) (BLUR_RADIUS_DP * density).toInt() else 0)
+            }
+
+            val lp = win.attributes
+            lp.width = cardW
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+            if (Build.VERSION.SDK_INT >= 31) {
+                lp.blurBehindRadius = 0
             }
             if (Build.VERSION.SDK_INT >= 28) {
                 lp.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            // 初始位置 = 上次记忆的偏移；拖动时由 moveTo 实时更新窗口位置
-            run {
-                val landscape0 = ctx.resources.configuration.orientation ==
-                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                val p0 = SwitchService.getPanelOffsetPx(ctx, landscape0)
-                lp.x = p0[0]
-                lp.y = p0[1]
-            }
-            moveTo = { x, y ->
-                try {
-                    lp.x = x
-                    lp.y = y
-                    w.updateViewLayout(cv, lp)
-                } catch (_: Throwable) {
+            win.attributes = lp
+
+            val cv = ComposeView(themedCtx).apply {
+                layoutParams = ViewGroup.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT)
+                setViewTreeLifecycleOwner(o)
+                setViewTreeViewModelStoreOwner(o)
+                setViewTreeSavedStateRegistryOwner(o)
+                setContent {
+                    when (UiStyle.of(SwitchService.getUiStyle(ctx))) {
+                        UiStyle.MIUIX -> AppTheme {
+                            MiuixPopupHost {
+                                PanelRoot(
+                                    glassBlur = liveBlurState.value,
+                                    onOpenApp = {
+                                        SwitchService.openApp(ctx)
+                                        hide()
+                                    },
+                                )
+                            }
+                        }
+
+                        UiStyle.M3E -> M3eTheme {
+                            M3ePanelRoot(
+                                translucent = liveBlurState.value,
+                                onOpenApp = {
+                                    SwitchService.openApp(ctx)
+                                    hide()
+                                },
+                            )
+                        }
+
+                        UiStyle.COUI -> CouiPanelRoot(
+                            glassBlur = liveBlurState.value,
+                            onOpenApp = {
+                                SwitchService.openApp(ctx)
+                                hide()
+                            },
+                        )
+                    }
                 }
             }
-            w.addView(cv, lp)
+            dlg.setContentView(cv)
+
             o.start()
-            wm = w
-            hostView = cv
+            dlg.show()
+            // show() 之后再强制一次精确宽度与实时模糊半径（防止部分 ROM 重置）
+            win.setLayout(cardW, WindowManager.LayoutParams.WRAP_CONTENT)
+            if (Build.VERSION.SDK_INT >= 31) {
+                win.setBackgroundBlurRadius(if (blurEnabled) (BLUR_RADIUS_DP * density).toInt() else 0)
+            }
+
+            dialog = dlg
             owner = o
+            lastWm = wm
+            shownAtMs = SystemClock.uptimeMillis()
+            revealedState.value = true
+            Log.i(ModeUtil.TAG, "overlay shown (blur=$blurEnabled)")
             true
         } catch (t: Throwable) {
             Log.e(ModeUtil.TAG, "overlay show failed", t)
-            hostView = null
-            moveTo = null
-            wm = null
-            owner = null
+            finishHide()
             false
         }
     }
@@ -207,34 +270,46 @@ object OverlayPanel {
     @JvmStatic
     fun refresh() {}
 
-    /** 请求关闭：先让 Compose 播放退场动画，动画结束后（或超时兜底）真正移除窗口。 */
+    /** 请求关闭：直接 dismiss Dialog，由 WindowManager/SurfaceFlinger 同步播放窗口退场动画（模糊区与面板一体缩放淡出）。 */
     @JvmStatic
     fun hide() {
-        if (hostView == null) return
-        if (dismissingState.value) return
-        dismissingState.value = true
-        // 兜底：Compose 未在运行/动画被打断时也能移除
-        handler.postDelayed({ finishHide() }, 280)
+        if (dialog == null) return
+        finishHide()
     }
 
-    /** 真正移除悬浮窗（幂等）。 */
+    /** 真正移除悬浮窗（幂等，确保不残留 GONE 状态的幽灵窗口）。 */
     @JvmStatic
     fun finishHide() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { finishHide() }
+            return
+        }
+        handler.removeCallbacks(finishHideRunnable)
+        val d = dialog
+        val o = owner
+        val wm = lastWm
+        dialog = null
+        owner = null
+        lastWm = null
+        liveBlurState.value = false
+        revealedState.value = false
+        dismissingState.value = false
+        val decor = try { d?.window?.decorView } catch (ignored: Throwable) { null }
         try {
-            val v = hostView
-            val w = wm
-            if (v != null && w != null) w.removeView(v)
+            if (d != null && d.isShowing) d.dismiss()
         } catch (t: Throwable) {
-            Log.e(ModeUtil.TAG, "overlay removeView failed", t)
+            Log.e(ModeUtil.TAG, "overlay dismiss failed", t)
         }
         try {
-            owner?.destroy()
+            if (decor != null && decor.isAttachedToWindow && wm != null) {
+                wm.removeViewImmediate(decor)
+            }
         } catch (ignored: Throwable) {
         }
-        hostView = null
-        wm = null
-        owner = null
-        dismissingState.value = false
+        try {
+            o?.destroy()
+        } catch (ignored: Throwable) {
+        }
     }
 
     @JvmStatic
@@ -253,49 +328,37 @@ object OverlayPanel {
         }
         hide()
     }
+
+    internal fun isLandscape(ctx: Context): Boolean =
+        ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 }
 
+/**
+ * MIUIX 悬浮面板根：严格填满窗口 100% 尺寸（零内外偏差），进退场动画统一交由窗口级
+ * `OverlayGlassAnimation` 驱动，保证 SurfaceFlinger 硬件模糊块与面板卡片完全同步缩放淡出。
+ */
 @androidx.compose.runtime.Composable
-private fun PanelRoot(onClose: () -> Unit, onOpenApp: () -> Unit, onResetPosition: () -> Unit = {}) {
-    val ctx = LocalContext.current
-    val st = remember { AppState(ctx) }
-    val density = LocalDensity.current
+private fun PanelRoot(
+    glassBlur: Boolean,
+    onOpenApp: () -> Unit,
+) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val st = androidx.compose.runtime.remember { AppState(ctx) }
 
-    LaunchedEffect(Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
         while (true) {
-            withContext(Dispatchers.IO) { st.refresh() }
-            delay(1000)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { st.refresh() }
+            kotlinx.coroutines.delay(1000)
         }
     }
 
-    val dm = ctx.resources.displayMetrics
-    val cardWidthPx = min(dm.widthPixels * 0.62f, 300f * dm.density)
-    val cardWidth = with(density) { cardWidthPx.toDp() }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) { detectTapGestures { onClose() } },
-        contentAlignment = Alignment.Center,
-    ) {
-        PanelEnterExit(dismissing = OverlayPanel.dismissingState.value) {
-            PanelContent(
-                st = st,
-                modifier = Modifier
-                    .width(cardWidth)
-                    .pointerInput(Unit) { detectTapGestures { /* 吞掉卡片内的空白点击 */ } },
-                onOpenApp = onOpenApp,
-                        onResetPosition = onResetPosition,
-            )
-        }
-    }
-
-    // 退场动画播完即移除窗口（比 280ms 兜底更早）
-    androidx.compose.runtime.LaunchedEffect(OverlayPanel.dismissingState.value) {
-        if (OverlayPanel.dismissingState.value) {
-            delay(200)
-            OverlayPanel.finishHide()
-        }
+    Box(Modifier.fillMaxWidth()) {
+        PanelContent(
+            st = st,
+            modifier = Modifier.fillMaxWidth(),
+            glassBlur = glassBlur,
+            onOpenApp = onOpenApp,
+        )
     }
 }
 

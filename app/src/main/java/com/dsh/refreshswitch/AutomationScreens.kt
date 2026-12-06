@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -42,6 +43,16 @@ import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.menu.WindowIconDropdownMenu
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.unit.Dp
+import top.yukonga.miuix.kmp.glass.GlassPopupAnchor
+import top.yukonga.miuix.kmp.glass.GlassSearchOverlayDefaults
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -61,16 +72,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.basic.Search
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.More
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 可选挡位：0 = 关闭（不自动切换）。 */
-private fun ruleOptions(st: AppState): List<Pair<Int, String>> =
+internal fun ruleOptions(st: AppState): List<Pair<Int, String>> =
     listOf(0 to "关闭") + st.modes.map { it.fpsInt() to "${it.fpsInt()}Hz" }
 
 /**
@@ -97,7 +110,7 @@ private object AppListCache {
 
 /** 应用列表 + 图标（root 读包名，PackageManager 取名称与图标）。 */
 @Composable
-private fun rememberAppList(
+internal fun rememberAppList(
     showSystem: Boolean,
     reload: Int,
 ): Triple<List<Array<String>>, Map<String, ImageBitmap>, Boolean> {
@@ -142,7 +155,7 @@ private fun sortApps(apps: List<Array<String>>, rules: Map<String, Int>): List<A
     return ruled + rest
 }
 /** 按名称或包名过滤。 */
-private fun filterApps(apps: List<Array<String>>, query: String): List<Array<String>> {
+internal fun filterApps(apps: List<Array<String>>, query: String): List<Array<String>> {
     val q = query.trim()
     if (q.isEmpty()) return apps
     return apps.filter {
@@ -151,7 +164,7 @@ private fun filterApps(apps: List<Array<String>>, query: String): List<Array<Str
 }
 
 /** 包名过长时截断显示，避免把右侧挡位挤成两行。 */
-private fun shortPkg(pkg: String, max: Int = 26): String =
+internal fun shortPkg(pkg: String, max: Int = 26): String =
     if (pkg.length <= max) pkg else pkg.take(max - 1) + "…"
 
 /** 应用图标（M3E 配色占位）。 */
@@ -190,44 +203,123 @@ private fun AppIconMiuix(icon: ImageBitmap?, alpha: Float) {
 // 顶栏右侧动作（参照 MIUI「应用设置」：纯图标、无背景圈）
 // =====================================================================
 
+private val BUTTON_SIZE = 44.dp
+
 /** MIUIX 顶栏右侧：搜索 + 更多（含「显示系统应用」菜单）。 */
 @Composable
-fun MiuixAutoTopActions(showSystem: Boolean, onSearch: () -> Unit, onToggleSystem: () -> Unit) {
+fun MiuixAutoTopActions(
+    showSystem: Boolean,
+    onSearch: () -> Unit,
+    onToggleSystem: () -> Unit,
+    backdrop: LayerBackdrop? = null,
+    useGlass: Boolean = false,
+    menuAnchor: GlassPopupAnchor? = null,
+    onOpenMenu: (() -> Unit)? = null,
+) {
     val view = LocalView.current
-    // 必须自己成行：AnimatedVisibility 的内容不是 RowScope，否则两个图标会叠在一起
     Row(verticalAlignment = Alignment.CenterVertically) {
-    Box(
-        Modifier.size(44.dp).clickable { Haptics.click(view); onSearch() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = MiuixIcons.Basic.Search,
-            contentDescription = "搜索",
-            tint = MiuixTheme.colorScheme.onSurface,
-            modifier = Modifier.size(22.dp),
-        )
-    }
-        WindowIconDropdownMenu(
-            entry = DropdownEntry(
-                listOf(
-                    DropdownItem(
-                        text = "显示系统应用",
-                        selected = showSystem,
-                        onClick = {
-                            Haptics.click(view)
-                            onToggleSystem()
-                        },
+        if (useGlass) {
+            GlassIconButton(
+                onClick = { Haptics.click(view); onSearch() },
+                backdrop = backdrop,
+                size = BUTTON_SIZE,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Symbol.Search.toImageVector(),
+                    contentDescription = "搜索",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (menuAnchor != null && onOpenMenu != null) {
+                // 官方 OS4 玻璃形变下拉菜单锚点（配合外层 GlassIconDropdownMenu，无嵌套内圈）
+                GlassIconButton(
+                    onClick = { Haptics.click(view); onOpenMenu() },
+                    backdrop = backdrop,
+                    size = BUTTON_SIZE,
+                    modifier = Modifier.glassPopupAnchor(
+                        anchor = menuAnchor,
+                        cornerRadius = BUTTON_SIZE / 2,
                     ),
-                ),
-            ),
-            maxHeight = 320.dp,
-        ) {
-            Icon(
-                imageVector = MiuixIcons.More,
-                contentDescription = "更多",
-                tint = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier.size(22.dp),
-            )
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Symbol.More.toImageVector(),
+                        contentDescription = "更多",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp).glassPopupAnchorContent(menuAnchor),
+                    )
+                }
+            } else {
+                GlassIconButton(
+                    onClick = { Haptics.click(view); onToggleSystem() },
+                    backdrop = backdrop,
+                    size = BUTTON_SIZE,
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Symbol.More.toImageVector(),
+                        contentDescription = "更多",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        } else {
+            top.yukonga.miuix.kmp.basic.IconButton(
+                onClick = { Haptics.click(view); onSearch() },
+                minWidth = BUTTON_SIZE,
+                minHeight = BUTTON_SIZE,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Symbol.Search.toImageVector(),
+                    contentDescription = "搜索",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            if (menuAnchor != null && onOpenMenu != null) {
+                top.yukonga.miuix.kmp.basic.IconButton(
+                    onClick = { Haptics.click(view); onOpenMenu() },
+                    minWidth = BUTTON_SIZE,
+                    minHeight = BUTTON_SIZE,
+                    modifier = Modifier.glassPopupAnchor(
+                        anchor = menuAnchor,
+                        cornerRadius = BUTTON_SIZE / 2,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Symbol.More.toImageVector(),
+                        contentDescription = "更多",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp).glassPopupAnchorContent(menuAnchor),
+                    )
+                }
+            } else {
+                WindowIconDropdownMenu(
+                    entry = DropdownEntry(
+                        listOf(
+                            DropdownItem(
+                                text = "显示系统应用",
+                                selected = showSystem,
+                                onClick = {
+                                    Haptics.click(view)
+                                    onToggleSystem()
+                                },
+                            ),
+                        ),
+                    ),
+                    maxHeight = 320.dp,
+                ) {
+                    Box(Modifier.size(BUTTON_SIZE), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = MiuixIcons.Symbol.More.toImageVector(),
+                            contentDescription = "更多",
+                            tint = MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -256,7 +348,7 @@ fun MiuixAutoSearchField(query: String, onQueryChange: (String) -> Unit, onClose
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = MiuixIcons.Basic.Search,
+                imageVector = MiuixIcons.Symbol.Search.toImageVector(),
                 contentDescription = null,
                 tint = MiuixTheme.colorScheme.onBackgroundVariant,
                 modifier = Modifier.size(19.dp),
@@ -294,10 +386,10 @@ fun MiuixAutoSearchField(query: String, onQueryChange: (String) -> Unit, onClose
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = MiuixIcons.Close,
+                imageVector = MiuixIcons.Symbol.Close1.toImageVector(),
                 contentDescription = "退出搜索",
                 tint = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }
@@ -313,7 +405,7 @@ fun M3eAutoTopActions(showSystem: Boolean, onSearch: () -> Unit, onToggleSystem:
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = MiuixIcons.Basic.Search,
+            imageVector = MiuixIcons.Symbol.Search.toImageVector(),
             contentDescription = "搜索",
             tint = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(22.dp),
@@ -325,7 +417,7 @@ fun M3eAutoTopActions(showSystem: Boolean, onSearch: () -> Unit, onToggleSystem:
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = MiuixIcons.More,
+                imageVector = MiuixIcons.Symbol.More.toImageVector(),
                 contentDescription = "更多",
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(22.dp),
@@ -337,7 +429,7 @@ fun M3eAutoTopActions(showSystem: Boolean, onSearch: () -> Unit, onToggleSystem:
                 trailingIcon = {
                     if (showSystem) {
                         Icon(
-                            imageVector = MiuixIcons.Basic.Check,
+                            imageVector = MiuixIcons.Symbol.Ok.toImageVector(),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                         )
@@ -357,10 +449,10 @@ fun M3eAutoSearchField(query: String, onQueryChange: (String) -> Unit, onClose: 
     LaunchedEffect(Unit) { focus.requestFocus() }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Icon(
-            imageVector = MiuixIcons.Basic.Search,
+            imageVector = MiuixIcons.Symbol.Search.toImageVector(),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f)) {
@@ -393,10 +485,10 @@ fun M3eAutoSearchField(query: String, onQueryChange: (String) -> Unit, onClose: 
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = MiuixIcons.Close,
+                imageVector = MiuixIcons.Symbol.Close1.toImageVector(),
                 contentDescription = "退出搜索",
                 tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }
@@ -409,12 +501,9 @@ fun M3eAutoSearchField(query: String, onQueryChange: (String) -> Unit, onClose: 
 @Composable
 fun MiuixAutomationScreen(
     st: AppState,
-    query: String,
-    searching: Boolean = false,
-    onSearchingChange: (Boolean) -> Unit = {},
-    onQueryChange: (String) -> Unit = {},
     inset: PaddingValues = PaddingValues(0.dp),
-    scrollMod: Modifier = Modifier,
+    rulesVersion: Int = 0,
+    onRulesChanged: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val t = LocalStyleTokens.current
@@ -424,9 +513,8 @@ fun MiuixAutomationScreen(
     val listState = rememberLazyListState()
     var refreshRequested by remember { mutableStateOf(false) }
     val (allApps, icons, loading) = rememberAppList(st.autoShowSystem, reload)
-    val apps = remember(allApps, query) { filterApps(allApps, query) }
-    // 列表由用户手动下拉刷新；刷新完成后自动归顶
-    LaunchedEffect(allApps) { rules = AutoRules.allRules(ctx) }
+    // 列表加载完成或搜索浮层内修改了规则时，同步最新规则快照
+    LaunchedEffect(allApps, rulesVersion) { rules = AutoRules.allRules(ctx) }
     // 刷新「完成」后再归顶：列表项有 key，触发瞬间滚会被位置保持覆盖掉
     LaunchedEffect(loading) {
         if (!loading && refreshRequested) {
@@ -440,34 +528,6 @@ fun MiuixAutomationScreen(
             .fillMaxSize()
             .padding(horizontal = 12.dp),
     ) {
-        // 顶栏让位：作为内容内边距（随滚动移动）
-        Spacer(Modifier.height(inset.calculateTopPadding() + 6.dp))
-
-        // 官方 SearchBar：仅在搜索态渲染（避免与顶栏搜索图标重复），展开动画由 MIUIX 提供
-        if (searching) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    MiuixAutoSearchBar(
-                        expanded = true,
-                        onExpandedChange = onSearchingChange,
-                        query = query,
-                        onQueryChange = onQueryChange,
-                    )
-                }
-                top.yukonga.miuix.kmp.basic.TextButton(
-                    onClick = {
-                        onQueryChange("")
-                        onSearchingChange(false)
-                    },
-                    text = "取消",
-                )
-            }
-            Spacer(Modifier.height(10.dp))   // 与下方应用列表拉开间距
-        }
-
         Box(
             Modifier
                 .fillMaxWidth()
@@ -476,52 +536,138 @@ fun MiuixAutomationScreen(
                 .background(MiuixTheme.colorScheme.surfaceContainer),
         ) {
             PullToRefresh(
-                isRefreshing = loading && allApps.isNotEmpty(),   // 首屏空列表时不要再显示刷新指示器
+                isRefreshing = loading && allApps.isNotEmpty(),
                 onRefresh = { refreshRequested = true; reload++ },
                 refreshTexts = listOf("下拉刷新", "松开立即刷新", "正在刷新…"),
             ) {
-            // 底部进入底栏之下（视口铺满），同时用 contentPadding 让最后一个应用能滚出底栏范围
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 96.dp),
-            ) {
-                items(apps, key = { it[0] }) { app ->
-                    val pkg = app[0]
-                    val label = app[1]
-                    val current = rules[pkg] ?: 0
-                    MiuixAppRuleRow(
-                        label = label,
-                        pkg = pkg,
-                        icon = icons[pkg],
-                        current = current,
-                        options = ruleOptions(st),
-                        onPick = { fps ->
-                            AutoRules.setRule(ctx, pkg, fps)
-                            rules = AutoRules.allRules(ctx)
-                        },
-                    )
-                }
-                if (loading && allApps.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator(color = top.yukonga.miuix.kmp.basic.PullToRefreshDefaults.color)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = inset.calculateTopPadding() + 6.dp,
+                        bottom = maxOf(inset.calculateBottomPadding(), 24.dp),
+                    ),
+                ) {
+                    items(allApps, key = { it[0] }) { app ->
+                        val pkg = app[0]
+                        val label = app[1]
+                        val current = rules[pkg] ?: 0
+                        MiuixAppRuleRow(
+                            label = label,
+                            pkg = pkg,
+                            icon = icons[pkg],
+                            current = current,
+                            options = ruleOptions(st),
+                            onPick = { fps ->
+                                AutoRules.setRule(ctx, pkg, fps)
+                                rules = AutoRules.allRules(ctx)
+                                onRulesChanged()
+                            },
+                        )
+                    }
+                    if (loading && allApps.isEmpty()) {
+                        item {
+                            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator(color = top.yukonga.miuix.kmp.basic.PullToRefreshDefaults.color)
+                            }
                         }
                     }
-                }
-                if (!loading && apps.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                "没有匹配的应用",
-                                fontSize = 13.sp,
-                                color = MiuixTheme.colorScheme.onBackgroundVariant,
-                            )
+                    if (!loading && allApps.isEmpty()) {
+                        item {
+                            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "暂无应用",
+                                    fontSize = 13.sp,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                )
+                            }
                         }
                     }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
-                item { Spacer(Modifier.height(96.dp)) }
             }
+        }
+    }
+}
+
+/** 官方 GlassSearchOverlay 内的自动化应用搜索结果列表（共享缓存、支持直接改规则与渐进模糊滚动）。 */
+@Composable
+fun MiuixAutomationSearchResults(
+    st: AppState,
+    query: String,
+    listState: LazyListState,
+    rulesVersion: Int,
+    onRulesChanged: () -> Unit,
+    searchTopExtra: Dp = 0.dp,
+) {
+    val ctx = LocalContext.current
+    val t = LocalStyleTokens.current
+    var rules by remember { mutableStateOf(AutoRules.allRules(ctx)) }
+    val (allApps, icons, loading) = rememberAppList(st.autoShowSystem, 0)
+    val apps = remember(allApps, query) { filterApps(allApps, query) }
+    LaunchedEffect(allApps, rulesVersion) { rules = AutoRules.allRules(ctx) }
+
+    val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
+        searchTopExtra + GlassSearchOverlayDefaults.BarHeight +
+        GlassSearchOverlayDefaults.VerticalPadding * 2 + 12.dp
+    val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
+    // 搜索结果页自带独立 LayerBackdrop：位于根 Scaffold 的 PopupLayout 内部之下，无自采样风险
+    val searchBackdrop = rememberBlurBackdrop(st.blurEnabled)
+
+    CompositionLocalProvider(LocalBlurBackdrop provides searchBackdrop) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .contentBlur(searchBackdrop)
+                .padding(horizontal = 12.dp),
+            contentPadding = PaddingValues(top = topPad, bottom = bottomPad),
+        ) {
+            if (apps.isNotEmpty()) {
+                item(key = "results-card") {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(t.cardRadius))
+                            .background(MiuixTheme.colorScheme.surfaceContainer),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            apps.forEach { app ->
+                                val pkg = app[0]
+                                val label = app[1]
+                                val current = rules[pkg] ?: 0
+                                MiuixAppRuleRow(
+                                    label = label,
+                                    pkg = pkg,
+                                    icon = icons[pkg],
+                                    current = current,
+                                    options = ruleOptions(st),
+                                    onPick = { fps ->
+                                        AutoRules.setRule(ctx, pkg, fps)
+                                        rules = AutoRules.allRules(ctx)
+                                        onRulesChanged()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (loading) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator(color = top.yukonga.miuix.kmp.basic.PullToRefreshDefaults.color)
+                    }
+                }
+            } else {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "没有匹配的应用",
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -723,7 +869,7 @@ private fun M3eAppRuleRow(
                     trailingIcon = {
                         if (selected) {
                             Icon(
-                                imageVector = MiuixIcons.Basic.Check,
+                                imageVector = MiuixIcons.Symbol.Ok.toImageVector(),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
@@ -771,3 +917,13 @@ fun MiuixAutoSearchBar(
         },
     )
 }
+
+
+
+
+
+
+
+
+
+
